@@ -60,32 +60,40 @@
 
   /* 关于页的完整署名。写在这里而不是硬编码进 CSS：
    * 换域名、换年份、多接一个服务，只改这一处。
-   * 分四段：版权 / 开源 / 服务 / 构建。中间空行靠 CSS 的 white-space:pre-line。 */
+   * 分五段：版权 / 构建于 / 借鉴 / 服务 / 构建者。中间空行靠 CSS 的 white-space:pre-line。
+   *
+   * ★ "构建于"和"借鉴"必须分开写。
+   *   混成一句"本站在这些开源项目之上构建"会出事：LibreChat 是我们真的**跑**它的代码，
+   *   而 LobeHub 的图标、LobeChat 的提示词只是**借鉴/取用素材**，性质完全不同。
+   *   把别人的东西说成自己建的，或者把自己的东西说成别人的，两种都是错的。 */
   /* 关于页的署名。第一行是原来的那句话，保持原样 —— 那是站长自己的署名方式，
    * 后面跟开源与服务清单（他要求「列出用了哪些开源项目、谁建的」）。 */
   var COPYRIGHT = [
     '© 2026→ ∞  Zvi for 💕. All rights reserved.',
     '',
-    '本站在这些开源项目之上构建',
-    'LibreChat · FastAPI · MongoDB · PostgreSQL + pgvector',
-    'Caddy · Docker Compose · Lucide Icons · PWA',
+    '本站站在这些开源项目的肩膀上',
+    'LibreChat（对话界面与数据模型）· FastAPI（网关与记忆服务）',
+    'MongoDB · PostgreSQL + pgvector · Caddy · Docker Compose · PWA',
+    '',
+    '借鉴了它们的思路或素材',
+    'LobeChat（智能体提示词）· LobeHub Icons / Simple Icons（厂商图标）',
+    'Lucide（图标风格）· LLMLingua-2（可选的长文压缩思路）',
+    '以上商标归各厂商所有，仅用于标识模型来源',
     '',
     '使用的外部服务',
     'DeepSeek · 通义千问 · 智谱 GLM · 腾讯混元 · MiniMax',
-    'OpenAI · Google Gemini · xAI Grok · OpenRouter',
+    'OpenAI · Google Gemini · xAI Grok · OpenRouter · 小米 MiMo · Kimi',
     '腾讯 IMA 知识库 · Cloudflare（Turnstile / R2）· Umami',
     '',
     'Built with DeepSeek & CodeBuddy',
   ].join('\n');
 
-  /* 页脚那三行。比关于页短 —— 页脚每天都被看见，堆太长会喧宾夺主；
-   * 完整清单在设置 → 关于里。版本号由调用方传进来（它每次部署都会变）。 */
+  /* 页脚只留一行版权。
+   * 站长 2026-11 明确要求：Powered by / Built with / 统计服务这些
+   * 一律挪到「设置 → 关于」，页脚每天被看见，堆技术清单是打扰。
+   * version 仍然拼在行尾 —— 诊断脚本和"到底更没更新"都靠它。 */
   function footerCredit(ver) {
-    return [
-      '© 2026 Zvi. All rights reserved.',
-      'Powered by LibreChat & FastAPI · Icons by Lucide · Analytics: Umami',
-      'Built with DeepSeek & CodeBuddy' + (ver ? ' · ' + ver : ''),
-    ].join('\n');
+    return '© 2026 Zvi. All rights reserved.' + (ver ? ' · ' + ver : '');
   }
 
   function textOf(el) {
@@ -137,27 +145,248 @@
     '  padding: 10vh 10px 14vh;',
     '  text-align: center;',
     '  white-space: pre-line;',            /* 文案里的 \n 直接换行，不用 <br> */
-    '  font-family: inherit;',
+    /* ★ 符号必须绕开站点主字体。
+     * 实测：正文那款自定义字体在 13px 下把 U+2192（→）画成 »、U+221E（∞）画成 ゞ，
+     * 版权行直接变成一串看不懂的字符（站长看到的就是这个）。
+     * 这里显式给一套带全符号覆盖的系统字体栈，让它不再落到那个字体上；
+     * 中文仍由 PingFang / 雅黑 兜底，观感与站点一致。 */
+    '  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", ',
+    '    "PingFang SC", "Microsoft YaHei", "Noto Sans Symbols 2", sans-serif;',
     '  font-size: 13px;',
     '  font-style: normal;',
     '  font-weight: 400;',
     '  letter-spacing: .01em;',
     '  line-height: 1.95;',
-    /* ★ 颜色必须用 var(--text-secondary)，不能猜、也不能用 rgb(var(...))。
+    /* ★ 颜色改成写死的两套值，不再依赖 --text-secondary。
      *
-     * 查过编译产物里的真实定义：
-     *     --text-secondary: var(--gray-300)   ← 暗色，205 205 205
-     *     --text-secondary: var(--gray-600)   ← 亮色，66 66 66
-     * 也就是说它**本身就是一个颜色**，不是 RGB 通道。
-     * 以前写成 `rgb(var(--text-secondary))` 是无效 CSS，整条声明被丢弃、
-     * 于是回退成继承下来的白色 —— 亮色主题下就是白底白字，看不见。
-     * 直接 var() 取用，两套主题各自给值，跟随站点/系统主题自动切换。
-     * 后面的 inherit 只是极端情况（变量不存在）的兜底。 */
-    '  color: var(--text-secondary, inherit);',
+     * 为什么不用变量：变量在 :root / .dark / .gizmo 里各有一份定义，
+     * 取决于我们的节点落在哪个作用域里 —— 站长反馈"还是不跟着主题变"，
+     * 就是这个不确定性造成的（同一份 CSS，亮色下拿到暗色那份值）。
+     * 这里改成"看祖先有没有 .dark 类"，直接给两种主题各自的颜色：
+     *   · 亮色 #3f3f46（zinc-700），白底上对比度 9:1
+     *   · 暗色 #d4d4d8（zinc-300），深底上对比度 10:1
+     * 主题切换只改 DOM 上的类，颜色一定跟着走，没有任何中间层可以干扰。 */
+    '  color: #3f3f46;',
     '  opacity: .95;',
     '}',
+    '.dark #umf-about-col::after,',
+    '[data-theme="dark"] #umf-about-col::after { color: #d4d4d8; }',
     /* 隐藏用的通用类（只藏，不删） */
     '.umf-gone { display: none !important; }',
+
+    /* ---- 模型卡：能力标签 + 图片支持 + 真实模型名 ----
+     *
+     * 上游把 "聊天 编程 · 图片" 塞在**同一个文本节点**里。
+     * 想让"聊天""编程"各是一个小胶囊，CSS 没有"选中间几个字"的能力；
+     * 而往 React 管的节点里插 <span> 会触发 insertBefore 崩溃（这个站点踩过）。
+     *
+     * 所以仍然是「整行重绘」：
+     *   · 原文 font-size:0 藏起来（只藏不删，且不占宽度）
+     *   · ::before 画「国别 · 能力 · 图片支持」（三个词拼一句，靠国别上色）
+     *   · ::after 画价格价签（¥入/出，单位是百万 tokens）
+     *
+     * ★ 四个信息只有两个伪元素槽位，取舍是刻意的：
+     *   价格必须是一颗**独立胶囊**（带数字、要一眼扫到），
+     *   而"支持图片 / 纯文本"并进那行文字里读起来完全通顺，损失最小。
+     *
+     * ★ 认不出格式就完全不碰 —— 否则原文被藏掉、伪元素又没内容，整行会消失。
+     *   判据必须严：段数在 2~4 之间、第一段每个词都在能力表里、价格必须 ¥ 开头。
+     */
+    '[data-umf-caps] {',
+    '  font-size: 0 !important;',
+    '  line-height: 0 !important;',
+    '}',
+    /* ---- 价格价签：放在行首 ----
+     *
+     * ★ 为什么在行首而不是行尾：
+     *   神卡要挂「⚠ 贵得恐怖」，那颗标签绝对定位在卡片右下角。
+     *   价签落在行尾时正好被它压住（实心红胶囊压琥珀胶囊，两个都看不清）。
+     *   把价签挪到行首，「警告在右下」这个稳定位置就不用动了 ——
+     *   毕竟上一轮为了躲型号名已经把警告从右下挪到右上、结果撞了型号，
+     *   证明"靠挪警告来避险"这条路走不通，改内容布局才稳。
+     * ★ 顺带的好处：价格是最硬的决策信息，行首比行尾更容易扫到。 */
+    '[data-umf-caps]::before {',
+    '  content: attr(data-umf-price);',
+    '  display: inline-block;',
+    '  margin-right: 7px;',
+    '  padding: 0 5px;',
+    '  border-radius: 4px;',
+    '  font-size: 10px;',
+    '  font-weight: 500;',
+    '  line-height: 16px;',
+    '  vertical-align: 1px;',
+    '  font-variant-numeric: tabular-nums;',
+    '  white-space: nowrap;',
+    '  color: #92400e;',
+    '  background: rgba(245, 158, 11, .16);',
+    '}',
+    /* 没有价格时不要留一颗空胶囊 */
+    '[data-umf-caps]:not([data-umf-price])::before { display: none; }',
+    '.dark [data-umf-caps]::before { color: #fcd34d; background: rgba(245, 158, 11, .18); }',
+    /* 神卡的价格用红色：它跟"⚠ 贵得恐怖"是同一件事，配色要一致。 */
+    '[data-umf-god] [data-umf-caps]::before {',
+    '  color: #b91c1c;',
+    '  background: rgba(239, 68, 68, .14);',
+    '}',
+    '.dark [data-umf-god] [data-umf-caps]::before { color: #fca5a5; background: rgba(239, 68, 68, .2); }',
+    /* ---- 国别 + 能力 + 图片支持：一句读完 ----
+     *
+     * 国别是"加回来"的：上一版把描述精简成「能力 · 图片」时顺手删掉了，
+     * 站长当场要了回去。它不是装饰 —— 它回答"数据出境吗"，
+     * 对邀请制小站来说是真实的决策信息。
+     *
+     * 四项信息（价格 / 国别 / 能力 / 图片）只有两个伪元素槽位，
+     * 所以除了价签，其余三项拼成一句，靠国别给整句上色区分。
+     * 颜色写死两套（亮/暗），不依赖主题变量 —— 那个变量在四个作用域里各有一份。 */
+    '[data-umf-caps]::after {',
+    '  content: attr(data-umf-country) "·" attr(data-umf-caps) "·" attr(data-umf-vision-text);',
+    '  display: inline-block;',
+    /* 11px 而不是 11.5px：神卡那一行要塞「价签 + 国别 + 能力 + 图片支持」，
+     * 11.5px 时最后两个字正好被右下角的「⚠ 贵得恐怖」贴住（实测差 3~5px）。
+     * 降半号换来 8px 余量，肉眼几乎看不出差别，比牺牲任何一项信息都划算。 */
+    '  font-size: 11px;',
+    '  font-weight: 500;',
+    '  line-height: 16px;',
+    '  letter-spacing: 0;',
+    '  color: #52525b;',
+    '}',
+    '[data-umf-caps]:not([data-umf-country])::after {',
+    '  content: attr(data-umf-caps) "·" attr(data-umf-vision-text);',
+    '}',
+    '.dark [data-umf-caps]::after { color: #a1a1aa; }',
+    '[data-umf-country="进口"]::after { color: #b91c1c; }',
+    '[data-umf-country="国产"]::after { color: #1d4ed8; }',
+    '.dark [data-umf-country="进口"]::after { color: #fca5a5; }',
+    '.dark [data-umf-country="国产"]::after { color: #93c5fd; }',
+
+    /* ---- 标题行末尾的模型名（灰色小字，紧跟厂商名）----
+     *
+     * ★ 为什么不放在卡片底部（第一版就是这么做的，实机效果很差）：
+     *   卡片是个多行 flex 容器，加 `::after` 会把它撑高 40~60px，
+     *   而多行 flex 的 `align-content` 在这个结构上被别处的规则盖掉了，
+     *   结果模型名被推到卡片底部，卡片之间空一大片，列表显得又松又乱。
+     *   挂在标签行末尾既不改变卡片高度，也不碰人家的布局。
+     *
+     * ★ 只显示去掉厂商前缀的型号（claude-fable-5.2），
+     *   因为厂商已经由左边的图标表达了；完整名字放在 title 里，悬停可见。
+     *   不这么做的话 `anthropic/claude-fable-5.2` 会把标题撑爆、被省略号截掉。 */
+    '[data-umf-label]::after {',
+    '  content: attr(data-umf-label);',
+    '  margin-left: 7px;',
+    '  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;',
+    '  font-size: 9.5px;',
+    '  font-weight: 400;',
+    '  letter-spacing: .01em;',
+    '  white-space: nowrap;',
+    '  color: #71717a;',
+    '  opacity: .9;',
+    '}',
+    '.dark [data-umf-label]::after { color: #a1a1aa; opacity: .75; }',
+
+    /* ---- 神模式：浅红卡 + 一句劝告 ----
+       浅红而不是正红：正红会让人以为"出错/不可用"，
+       淡底红边表达的是"能用，但很贵"。 */
+    '[data-umf-god] {',
+    '  background-color: rgba(239, 68, 68, .10) !important;',
+    '  border-radius: 12px !important;',
+    '  box-shadow: inset 0 0 0 1px rgba(239, 68, 68, .28) !important;',
+    '}',
+    /* ---- 顶部模型框：只有"当前选中的就是神模式"时才红 ----
+     *
+     * 这条需求被反复改过三次，把结论写清楚，免得再绕回去：
+     *   ① 最初：红是永久挂在触发器上的 —— 点了神模式之后，换任何模型都不恢复。
+     *   ② 修 ① 时一刀切：触发器完全不碰 → 变成"选了贵的也没有任何提示"。
+     *   ③ 现在：红跟着**当前选中的模型**走。选中神模式才红，换别的立刻回原色。
+     *
+     * 判据是触发器自己的文字（<button aria-label="模型选择">Claude 神模式</button>），
+     * 每次重绘都重新读一遍 —— 不做"记住上次"，因为换模型时 React 只改文字、
+     * 复用同一个按钮节点，任何缓存都会变成"永远红着"的那个 bug。
+     * 用 inset box-shadow 而不是 border：边框会把按钮撑大 2px，整行会跳。 */
+    '[data-umf-god-trigger] {',
+    '  background-color: rgba(239, 68, 68, .10) !important;',
+    '  box-shadow: inset 0 0 0 1px rgba(239, 68, 68, .45) !important;',
+    '  color: #b91c1c !important;',
+    '}',
+    '.dark [data-umf-god-trigger] {',
+    '  background-color: rgba(239, 68, 68, .16) !important;',
+    '  color: #fca5a5 !important;',
+    '}',
+    '[data-umf-god-note] {',
+    /* 警告做成"骑在上边框"的小红标签，而不是卡片里的一行文字。
+     *
+     * ★ 为什么不用行内那版（试过两轮，都不行）：
+     *   卡片是个多行 flex/grid 容器，`::after` 作为 flex item 会被
+     *   align-content 或 flex-basis 的"占满主轴"语义推到卡片最底部，
+     *   甚至溢出到下一张卡上方 —— 看起来像是在提醒下面那个人。
+     *   绝对定位完全不参与布局计算，位置只由 bottom/right 决定，最可控。
+     *
+     * ★ 放在上边框外侧，是刻意的：既不遮挡描述，也不会撑高卡片，
+     *   两张神卡可以各挂一个（不再需要"只给最后一张加"）。 */
+    '  position: relative !important;',
+    '}',
+    '[data-umf-god-note]::after {',
+    '  content: "⚠ 贵得恐怖";',
+    '  position: absolute;',
+    /* 贴在卡片内部**右下角**。
+     *
+     * 位置被新内容挤过三次，记下来免得再试错：
+     *   ① 右下角：描述行短，右下空着 —— 最稳。
+     *   ② 加了价格价签，价签落在行尾被它压住 → 挪右上角，结果撞型号名
+     *      （gpt-6.2-astra-pro 被截成 gpt-6.2-astra-pr）。
+     *   ③ 结论：**挪警告躲不开，改内容布局才躲得开**。
+     *      价签改放行首之后，行尾重新空出来，警告回右下角，两边都不打架。
+     *      ★ 以后再往描述行加东西，先看这里还够不够空。 */
+    '  bottom: 4px;',
+    '  right: 6px;',
+    '  padding: 0 6px;',
+    '  border-radius: 999px;',
+    '  background: #ef4444;',
+    '  color: #fff !important;',
+    '  font-size: 10px;',
+    '  font-weight: 600;',
+    '  line-height: 16px;',
+    '  letter-spacing: .01em;',
+    '  white-space: nowrap;',
+    '  box-shadow: 0 1px 4px rgba(239, 68, 68, .38);',
+    '  pointer-events: none;',
+    '}',
+
+    /* ---- 纯展示卡：能看见，但选不到 ----
+     *
+     * 站长要的是「列表上方再放一张 ChatGPT 神模式，只是展示有多贵，
+     * 不参与请求」。实现上只拦**交互**、不拦数据：
+     *   · 卡本身还是 LibreChat 按 yaml 里那条 modelSpec 渲染的 ——
+     *     不伪造节点，就不会踩 insertBefore 崩溃那个坑，
+     *     也才能被下面 decorateModels 认成 [role="option"] 正常上价签。
+     *   · pointer-events:none 让鼠标点击/悬停直接穿透，React 收不到 click。
+     *   · 虚线轮廓 + 改写角标文案，让人一眼看出"这不是真选项"。
+     *   · 键盘选中另有一道拦截（见 boot() 里的 ghostGuard），
+     *     因为 role="option" 的列表能用方向键 + 回车选中，光靠 CSS 不够。 */
+    '[data-umf-ghost] {',
+    '  pointer-events: none !important;',
+    '  cursor: default !important;',
+    '  outline: 1px dashed rgba(239, 68, 68, .6);',
+    '  outline-offset: -2px;',
+    '  opacity: .95;',
+    '}',
+    '[data-umf-ghost][data-umf-god-note]::after {',
+    '  content: "仅展示 · 不可选";',
+    /* 这张卡的角标挂**右上角**，和另外两张神卡相反。
+     * 原因很实在：它的描述行是全场最长的一条
+     * （¥216/1296 + 进口·聊天 编程·支持图片），右下角贴着角标就会
+     * 压掉"支持图片"最后两个字；而它的标题行右边是空的
+     * ——这张卡在 model-meta 里没有对应型号，标题后面不带灰色型号名。 */
+    '  top: 5px;',
+    '  bottom: auto;',
+    '}',
+
+    /* ---- mailto 降级后的外观：看起来还是文字，但点不动 ---- */
+    '[data-umf-mailto] {',
+    '  pointer-events: none !important;',
+    '  text-decoration: none !important;',
+    '  color: inherit !important;',
+    '  cursor: default !important;',
+    '}',
     /* 为什么用属性+CSS 而不是内联 style：
        React 每次渲染会重写 style 属性，内联 display:none 会被抹掉，
        而 MutationObserver 只监听 childList，不会因此再触发 —— 结果就是"藏了又回来"。
@@ -860,6 +1089,274 @@
   }
 
   /* ================================================================
+   * 5.5 模型卡：能力标签 + 图片支持 + 真实模型名 + 神模式红卡
+   * ----------------------------------------------------------------
+   * 数据侧只写纯文本（librechat.yaml 的 description），格式是**约定**：
+   *     <能力> · <国产|进口> · <图片支持> · ¥入/出
+   * 例："聊天 编程 · 进口 · 图片 · ¥57.6/288"
+   *
+   * ★ 为什么不插节点：React 管的列表里插子节点会触发 insertBefore 崩溃，
+   *   所以只加属性，视觉交给伪元素（见样式表里那段长注释）。
+   * ★ 认不出格式就完全不碰：原文被 font-size:0 藏掉、伪元素又没内容，
+   *   整行会直接消失。判据必须严。
+   * ================================================================ */
+
+  /* 能力词表。以后要加"翻译""写作"之类，改这里就够了（CSS 不用动，
+   * 因为 ::before 画的是整段 attr 文本，不是逐个词）。 */
+  var MODEL_CAPS = { '聊天': 1, '编程': 1 };
+  var VISION_YES = '图片';
+  var COUNTRIES = { '国产': 1, '进口': 1 };
+
+  /* 真实模型名：label → model_id。
+   * 从 brain 的 /api/umf/model-meta 取，而不是写死在前端 ——
+   * 站长在后台把 DeepSeek 换成别的型号，卡片上跟着变，不需要重新发前端。
+   * 拿不到就只是不显示那一行，不影响其它任何东西。 */
+  var modelMeta = null;
+
+  function loadModelMeta() {
+    if (modelMeta !== null) return;
+    modelMeta = {};                                   // 占位，防止并发重复请求
+    try {
+      fetch('/api/umf/model-meta', { credentials: 'omit' })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) {
+          if (!d || !d.models) return;
+          for (var i = 0; i < d.models.length; i++) {
+            var m = d.models[i];
+            if (m && m.label && m.model) modelMeta[m.label] = m.model;
+          }
+          schedule();                                 // 拿到后重画一次
+        })
+        .catch(function () {});
+    } catch (e) { /* ignore */ }
+  }
+
+  /* 找"这张卡"。
+   *
+   * ★ 只用 role="option" 一个判据，这是实机量出来的结论：
+   *   · 下拉里的模型卡是 `<div role="option">`
+   *   · 顶部那个显示当前模型的按钮是 `<button aria-label="模型选择">`，
+   *     **既没有 role=option，也没有 aria-haspopup / aria-expanded**
+   *   所以"是不是 option"能干净地把两者分开。
+   *
+   * ★ 这条判据是为一个具体 bug 改的：
+   *   点了「Claude 神模式」之后，顶部模型选择框永远是红的，换模型也不恢复。
+   *   原因是触发器里也显示着当前模型的 label，被当成神卡上了色；
+   *   而换模型只改文字不换节点，那个属性就一直挂着。
+   *
+   * ★ 不用尺寸兜底了。之前那版用「高>44 宽>160」认卡，结果先命中了
+   *   label 外面那层文字容器（它也有 300×70），而那层没有 role，
+   *   于是 inModelList 判定失败，红卡和模型名全都没生效。
+   *   宁可"改版后不生效"，也不要"标错地方还擦不掉"。 */
+  function modelCardOf(el) {
+    if (!el || !el.closest) return null;
+    return el.closest('[role="option"]');
+  }
+
+  var GOD_LABELS = { 'Claude 神模式': 1, 'ChatGPT 神模式': 1 };
+
+  /* 纯展示卡：只活在前端，点不到、选不上。
+   * 名字要和 librechat.yaml 里的 label 一字不差 —— 这里认错一个字，
+   * 那张卡就变成一张真正可选、且会真实扣钱的卡。 */
+  var GHOST_LABELS = { 'ChatGPT 神模式 Max': 1 };
+
+  /* 严格解析 description。返回 null 表示"不是我认得的格式"，调用方什么都不做。
+   *
+   * 现行格式（四段）：<能力> · <国产|进口> · <图片|纯文本> · ¥入/出
+   * 也接受三段（没价格）和两段（没国别没价格）的老格式 ——
+   * yaml 是重启才生效、前端是刷新就生效，中间一定有几分钟两边不同步，
+   * 那几分钟不能让模型列表整片变回未美化的原文。 */
+  function parseModelDesc(t) {
+    var parts = t.split(' · ');
+    if (parts.length < 2 || parts.length > 4) return null;
+    var caps = parts[0].split(' ').filter(Boolean);
+    if (!caps.length) return null;
+    for (var i = 0; i < caps.length; i++) {
+      if (!MODEL_CAPS[caps[i]]) return null;          // 有一个词不认识就放弃
+    }
+    var country = '';
+    var vision = '';
+    var price = '';
+    if (parts.length >= 3) {
+      country = parts[1];
+      if (!COUNTRIES[country]) return null;           // 国别写错就整体不认
+      vision = parts[2];
+      price = parts[3] || '';
+    } else {
+      vision = parts[1];
+    }
+    if (vision !== VISION_YES && vision !== '纯文本') return null;
+    if (price && !/^¥\d/.test(price)) return null;    // 价格只认 ¥ 开头，防止文案乱入
+    return {
+      caps: caps.join(' '),
+      country: country,
+      vision: vision === VISION_YES ? '1' : '0',
+      visionText: vision === VISION_YES ? '支持图片' : '纯文本',
+      price: price
+    };
+  }
+
+  function decorateModels() {
+    loadModelMeta();
+
+    var nodes = document.querySelectorAll('span,div,p,small');
+    var godCards = [];
+    var ghostCards = [];
+    var labelNodes = [];
+    var labelValues = [];
+    for (var i = 0; i < nodes.length; i++) {
+      var el = nodes[i];
+      if (el.children.length) continue;                 // 只看叶子节点
+      var t = (el.textContent || '').trim();
+      if (!t || t.length > 90) continue;
+
+      // ① 能力行
+      var d = parseModelDesc(t);
+      if (d) {
+        if (el.getAttribute('data-umf-caps') !== d.caps) el.setAttribute('data-umf-caps', d.caps);
+        if (el.getAttribute('data-umf-vision') !== d.vision) el.setAttribute('data-umf-vision', d.vision);
+        if (el.getAttribute('data-umf-vision-text') !== d.visionText) {
+          el.setAttribute('data-umf-vision-text', d.visionText);
+        }
+        /* 国别 / 价格：有就写、没有就摘。
+         * 不能只写不摘 —— 这条文本节点是复用的，改 yaml 去掉国别之后，
+         * 旧属性会一直挂着，::before 就会画出一个已经不成立的"进口"。 */
+        if (d.country) {
+          if (el.getAttribute('data-umf-country') !== d.country) el.setAttribute('data-umf-country', d.country);
+        } else if (el.hasAttribute('data-umf-country')) {
+          el.removeAttribute('data-umf-country');
+        }
+        if (d.price) {
+          if (el.getAttribute('data-umf-price') !== d.price) el.setAttribute('data-umf-price', d.price);
+        } else if (el.hasAttribute('data-umf-price')) {
+          el.removeAttribute('data-umf-price');
+        }
+        continue;
+      }
+
+      // 只处理"真在模型列表里"的节点（role=option），页面上别处出现同名文字
+      // 一律不动 —— 否则消息里、设置里都会冒出一行模型名。
+      if (!modelCardOf(el)) continue;
+
+      // ② 神模式卡：认名字，给整张卡上色
+      //    纯展示卡也算"神卡"（同样红、同样挂角标），额外的 data-umf-ghost
+      //    只负责"点不到"和把角标文案换成「仅展示 · 不可选」。
+      if (GOD_LABELS[t] || GHOST_LABELS[t]) {
+        var card = modelCardOf(el);
+        if (card && godCards.indexOf(card) < 0) godCards.push(card);
+        if (card && GHOST_LABELS[t] && ghostCards.indexOf(card) < 0) ghostCards.push(card);
+      }
+
+      // ③ 真实模型名：挂在标签行末尾
+      if (modelMeta && modelMeta[t]) {
+        labelNodes.push(el);
+        // 只留型号（去掉 anthropic/ 这类厂商前缀）：厂商已经由左边的图标表达了。
+        // 完整名字放进 title，鼠标悬停能看到。
+        labelValues.push({ short: modelMeta[t].split('/').pop(), full: modelMeta[t] });
+      }
+    }
+
+    /* 收敛：先把"这一轮不再成立"的旧标记摘掉，再补新的。
+     *
+     * ★ 不能每轮无脑全清再全加 —— 那会在每次 MutationObserver 触发时
+     *   让红卡闪一下。对比着改，只有真的变了才动 DOM 属性。
+     * ★ 不摘又不行：卡片节点是复用的，上一次的红色会一直挂着，
+     *   用户看到的就是"点了神模式之后，模型选择框一直红着，换模型也不变"。 */
+    var hadGod = document.querySelectorAll('[data-umf-god]');
+    for (var g = 0; g < hadGod.length; g++) {
+      if (godCards.indexOf(hadGod[g]) < 0) hadGod[g].removeAttribute('data-umf-god');
+    }
+    var hadLabel = document.querySelectorAll('[data-umf-label]');
+    for (var h = 0; h < hadLabel.length; h++) {
+      if (labelNodes.indexOf(hadLabel[h]) < 0) hadLabel[h].removeAttribute('data-umf-label');
+    }
+
+    for (var k = 0; k < godCards.length; k++) godCards[k].setAttribute('data-umf-god', '1');
+    for (var j = 0; j < labelNodes.length; j++) {
+      if (labelNodes[j].getAttribute('data-umf-label') !== labelValues[j].short) {
+        labelNodes[j].setAttribute('data-umf-label', labelValues[j].short);
+      }
+      if (labelNodes[j].getAttribute('title') !== labelValues[j].full) {
+        labelNodes[j].setAttribute('title', labelValues[j].full);
+      }
+    }
+
+    /* 警告标签挂在**每一张**神卡上。
+     * 第一版是"只给最后一张加"（因为当时是卡片里的一行字，重复两遍很啰嗦）；
+     * 现在它是个骑在上边框的小标签，不占空间，两张各挂一个才说得通 ——
+     * 否则第一张神卡就是"红了但没解释"。 */
+    var hadNote = document.querySelectorAll('[data-umf-god-note]');
+    for (var m = 0; m < hadNote.length; m++) {
+      if (godCards.indexOf(hadNote[m]) < 0) hadNote[m].removeAttribute('data-umf-god-note');
+    }
+    for (var n3 = 0; n3 < godCards.length; n3++) {
+      godCards[n3].setAttribute('data-umf-god-note', '1');
+    }
+
+    /* 纯展示卡标记：同样要"对比改写"，不能只加不删 ——
+     * 卡片节点是复用的，text 变了而属性留着，就会出现
+     * "一张普通的卡永远点不动"这种最难查的 bug。 */
+    var hadGhost = document.querySelectorAll('[data-umf-ghost]');
+    for (var q = 0; q < hadGhost.length; q++) {
+      if (ghostCards.indexOf(hadGhost[q]) < 0) hadGhost[q].removeAttribute('data-umf-ghost');
+    }
+    for (var q2 = 0; q2 < ghostCards.length; q2++) {
+      if (ghostCards[q2].getAttribute('data-umf-ghost') !== '1') {
+        ghostCards[q2].setAttribute('data-umf-ghost', '1');
+      }
+    }
+
+    /* 顶部模型框的红：只看"当前选中的是谁"，每次重绘重新判定。
+     *
+     * ★ 为什么不做成"选中时加、切换时删"的事件式逻辑：
+     *   切换模型时 React 复用同一个 <button>，只把文字换掉，不触发我们的
+     *   挂载逻辑；事件式必然漏，漏了就变成最初那个"红着不恢复"的 bug。
+     *   这里每轮都读一次按钮文字，天然幂等 —— 文字变成别的，属性就没了。 */
+    var trigger = document.querySelector('[aria-label="模型选择"]');
+    var hadTrig = document.querySelector('[data-umf-god-trigger]');
+    if (hadTrig && hadTrig !== trigger) hadTrig.removeAttribute('data-umf-god-trigger');
+    if (trigger) {
+      var trigText = (trigger.textContent || '').trim();
+      if (GOD_LABELS[trigText]) {
+        if (trigger.getAttribute('data-umf-god-trigger') !== '1') {
+          trigger.setAttribute('data-umf-god-trigger', '1');
+        }
+      } else if (trigger.hasAttribute('data-umf-god-trigger')) {
+        trigger.removeAttribute('data-umf-god-trigger');
+      }
+    }
+  }
+
+  /* ================================================================
+   * 5.6 干掉 mailto: 链接
+   * ----------------------------------------------------------------
+   * 现象：打开某些智能体时，页面上会出现一个 mailto: 链接
+   *       （鼠标移上去浏览器提示"用邮件应用打开"，移动端直接调起邮件）。
+   *
+   * 根因：LibreChat 的 AgentError 组件在「智能体配置无效」时，
+   *       会把 config 里的 contactEmail 渲染成 <a href="mailto:{email}">。
+   *       我们的 513 个智能体是从 LobeChat 整批导入的，配置里没有
+   *       合法的 contactEmail，于是 href 成了 `mailto:undefined` 这种半截地址。
+   *
+   * 为什么不改数据：这个链接是前端渲染出来的，不在库里；
+   *       而且它是错误提示的附属物，改数据治不了"其它页面也可能出现"。
+   * 做法：把所有 mailto: 锚点降级成纯文本 —— 只改属性，不动 DOM 结构。
+   *       地址本身是空的（mailto: 后面什么都没有）时直接藏掉，那纯粹是噪音。
+   * ================================================================ */
+
+  function killMailto() {
+    var as = document.querySelectorAll('a[href^="mailto:" i]');
+    for (var i = 0; i < as.length; i++) {
+      var a = as[i];
+      var href = a.getAttribute('href') || '';
+      var empty = /^mailto:\s*$/i.test(href) || /^mailto:(undefined|null)$/i.test(href);
+      a.removeAttribute('href');
+      a.setAttribute('data-umf-mailto', '1');
+      if (empty && !(a.textContent || '').trim()) a.setAttribute('data-umf-off', 'mailto');
+    }
+  }
+
+  /* ================================================================
    * 6. 「记忆」入口：接管导航栏的书签按钮
    * ----------------------------------------------------------------
    * 为什么不自己造一个图标：试过用 fixed 浮层贴在导航栏旁边，
@@ -1489,6 +1986,88 @@
     INV.widget = null;
     INV.token = '';
     buildInviteForm(src);
+  }
+
+  /* ================================================================
+   * 9.5 二维码卡片登录（/login?k=<token>）
+   * ----------------------------------------------------------------
+   * 朋友扫海报上的码 → 打开 /login?k=xxxx → 这里直接换会话，
+   * 不需要输邀请码、不需要点人机验证。
+   *
+   * 为什么 token 不用邀请码本身：见 brain/app/schema_admin.sql 里的注释
+   * （能单独作废、单独过期，泄漏的是一张卡不是一个人）。
+   * ================================================================ */
+
+  var QR_TRIED_KEY = 'umf-qr-tried';
+
+  function qrBanner(text) {
+    var el = document.getElementById('umf-qr-banner');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'umf-qr-banner';
+      el.style.cssText =
+        'position:fixed;inset:0;display:flex;align-items:center;justify-content:center;' +
+        'background:rgba(9,9,11,.55);z-index:99999;color:#fafafa;font-size:14px;' +
+        'text-align:center;padding:24px;line-height:1.7;backdrop-filter:blur(2px)';
+      document.body.appendChild(el);
+    }
+    el.textContent = text;
+    return el;
+  }
+
+  function qrAutoLogin() {
+    /* ★ 取 query 不能只看 location.search。
+     *
+     * 实测：登录页有一次自己的路由归一化，会在我们之前把 ?k=… 抹掉
+     * （表现为 URL 变成干净的 /login，扫码毫无反应，接口一次都没被调用）。
+     * 是不是我们先跑，取决于脚本与 React 的时序，所以"有时候能用"。
+     *
+     * 兜底：performance 里的 navigation entry 记录的是**首次导航的完整 URL**，
+     * React 用 replaceState 改地址不会动它，永远读得到原始 query。 */
+    var q = location.search || '';
+    if (!/[?&]k=/.test(q)) {
+      try {
+        var nav = performance.getEntriesByType('navigation')[0];
+        if (nav && nav.name) {
+          var qi = nav.name.indexOf('?');
+          if (qi > -1) q = nav.name.slice(qi);
+        }
+      } catch (e) { /* 老浏览器没有 performance，就只认 location */ }
+    }
+    var m = /[?&]k=([^&#]+)/.exec(q);
+    if (!m) return false;
+    var token = m[1];
+    try { token = decodeURIComponent(token); } catch (e) { /* 保持原样 */ }
+    if (!token || token.length < 16) return false;
+
+    /* 同一个 token 只自动试一次。失败后不重试是刻意的：
+     * 一刷新就再打一次接口，等于用自己的手触发服务端限速。 */
+    var tried = '';
+    try { tried = sessionStorage.getItem(QR_TRIED_KEY) || ''; } catch (e) { /* 隐私模式 */ }
+    if (tried === token) return true;
+    try { sessionStorage.setItem(QR_TRIED_KEY, token); } catch (e) { /* ignore */ }
+
+    qrBanner('正在进入…');
+    fetch('/api/ops/public/qr-login', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: token })
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (d) {
+        return { ok: r.ok, d: d };
+      });
+    }).then(function (res) {
+      if (!res.ok) throw new Error((res.d && res.d.detail) || '这张卡片暂时用不了');
+      location.replace('/c/new');
+    }).catch(function (err) {
+      var el = qrBanner((err && err.message) || '这张卡片暂时用不了');
+      setTimeout(function () {
+        if (el && el.parentNode) el.parentNode.removeChild(el);
+        try { sessionStorage.removeItem(QR_TRIED_KEY); } catch (e) { /* ignore */ }
+      }, 2800);
+    });
+    return true;
   }
 
   /* ================================================================
@@ -2482,6 +3061,8 @@
     try { hideSpeech(); } catch (e) { report('hideSpeech', e); }
     try { hideMenuItems(); } catch (e) { report('hideMenuItems', e); }
     try { lockAgentModel(); } catch (e) { report('lockAgentModel', e); }
+    try { decorateModels(); } catch (e) { report('decorateModels', e); }
+    try { killMailto(); } catch (e) { report('killMailto', e); }
     try { trimSettings(); } catch (e) { report('trimSettings', e); }
     try { ensureVisibleTab(); } catch (e) { report('ensureVisibleTab', e); }
     try { trimAgentBuilder(); } catch (e) { report('trimAgentBuilder', e); }
@@ -2539,6 +3120,9 @@
       if (oldLink && oldLink.parentNode) oldLink.parentNode.removeChild(oldLink);
     } catch (e) { /* ignore */ }
     guardRoute();
+    /* 扫码进来的：先把会话换掉再谈别的。必须在 apply() 之后调 ——
+     * apply 会把登录页的表单裁好，遮罩盖在它上面才不会露出半成品。 */
+    try { qrAutoLogin(); } catch (e) { report('qrAutoLogin', e); }
     apply();
     // 设置弹窗是 portal，挂在 body 下 → 必须观察整个 body
     var wasOpen = false;
@@ -2554,6 +3138,72 @@
     function markActive() { userActiveUntil = Date.now() + 600; }
     document.addEventListener('click', markActive, true);
     document.addEventListener('keydown', markActive, true);
+
+    /* ---- 纯展示卡：拦住一切"选中"路径 ----
+     *
+     * 样式里的 pointer-events:none 只挡鼠标，挡不住键盘 ——
+     * role="option" 的列表支持方向键高亮 + 回车选中。
+     * 所以补两道捕获期拦截（capture：赶在 React 的 handler 之前）：
+     *
+     *   ① 鼠标：按**坐标**判断落点是否在幽灵卡的矩形内。
+     *      不能用 e.target.closest('[data-umf-ghost]') —— pointer-events:none
+     *      之后 target 已经是列表容器了，永远匹配不到卡本身。
+     *   ② 键盘：焦点或 aria-activedescendant 落在幽灵卡上时吃掉回车/空格。
+     *
+     * 拦掉之后不做任何提示：卡面角标已经写着「仅展示 · 不可选」，
+     * 再弹个 toast 就是噪音。 */
+    function hitGhost(x, y) {
+      var gs = document.querySelectorAll('[data-umf-ghost]');
+      for (var i = 0; i < gs.length; i++) {
+        var r = gs[i].getBoundingClientRect();
+        if (r.width > 0 && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return true;
+      }
+      return false;
+    }
+    function ghostClickGuard(e) {
+      if (!document.querySelector('[data-umf-ghost]')) return;
+      if (!hitGhost(e.clientX, e.clientY)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+    }
+    function ghostKeyGuard(e) {
+      if (e.key !== 'Enter' && e.key !== ' ' && e.key !== 'Spacebar') return;
+      var t = e.target;
+      var hit = (t && t.closest && t.closest('[data-umf-ghost]')) || null;
+      if (!hit) {
+        var a = document.activeElement;
+        hit = (a && a.closest && a.closest('[data-umf-ghost]')) || null;
+      }
+      /* 键盘选中时焦点其实在 combobox 的 <input> 上，卡片只是"高亮"，
+       * 光看 target / activeElement 抓不到。所以再查两处：
+       *   · roster 里被标记成选中/高亮的，落在幽灵卡内部
+       *   · input 的 aria-activedescendant 指向的节点在幽灵卡内部
+       * 两个判据都是"真的高亮到它了"才成立，不会误伤选别的模型。 */
+      if (!hit) {
+        var inp = document.querySelector('input[role="combobox"]');
+        var ad = inp && inp.getAttribute('aria-activedescendant');
+        if (ad) {
+          var byId = document.getElementById(ad);
+          if (byId && byId.closest) hit = byId.closest('[data-umf-ghost]');
+        }
+      }
+      if (!hit) {
+        var gs = document.querySelectorAll('[data-umf-ghost]');
+        for (var i = 0; i < gs.length; i++) {
+          var mark = gs[i].getAttribute('aria-selected') === 'true' ||
+            gs[i].querySelector('[aria-selected="true"],[data-highlighted]');
+          if (mark) { hit = gs[i]; break; }
+        }
+      }
+      if (!hit) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+    }
+    document.addEventListener('pointerdown', ghostClickGuard, true);
+    document.addEventListener('click', ghostClickGuard, true);
+    document.addEventListener('keydown', ghostKeyGuard, true);
 
     /* ★ 这一行是整个"不闪"的核心。
      *
@@ -3180,10 +3830,15 @@
         'text-align:center;font-size:11.5px;line-height:1.7;' +
         'color:inherit;opacity:.5;pointer-events:none;white-space:pre-line'
       );
-      box.textContent = [
-        '© 2026 Zvi. All rights reserved.',
-        'Powered by LibreChat & FastAPI · Icons by Lucide · Built with DeepSeek & CodeBuddy',
-      ].join('\n');
+      /* 跟主页页脚同一套口径：只留版权，技术清单在「设置 → 关于」。
+       * 这两处曾经各写一份、改了一处漏一处，所以文案统一走 footerCredit()。 */
+      var lver = '';
+      var lsc = document.querySelector('script[src*="umf-ui.js"]');
+      if (lsc) {
+        var lvm = (lsc.getAttribute('src') || '').match(/umf-ui\.js\?v=([A-Za-z0-9._-]+)/);
+        if (lvm) lver = lvm[1];
+      }
+      box.textContent = footerCredit(lver);
       document.body.appendChild(box);
     } catch (e) { /* ignore */ }
   }

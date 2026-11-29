@@ -121,15 +121,21 @@ endpoints:
         # 这里列的是「厂商代号」，不是真实模型名。
         # 代号背后用哪个模型由管理面板（/admin）决定，换型号不用改这个文件。
         default:
+          - claude-god
+          - gpt-god
           - deepseek
+          - deepseek-lite
+          - gpt
+          - xiaomi
+          - kimi
           - qwen
           - glm
           - hunyuan
           - minimax
-          - gpt
           - gemini
           - grok
           - openrouter
+          - claude
         # true = 用 brain 的 /v1/models 覆盖上面的静态列表。
         # 好处：没配好的厂商自动不出现，用户看不到点进去会报错的选项。
         fetch: true
@@ -164,7 +170,19 @@ endpoints:
         X-UMF-User: "{{LIBRECHAT_USER_ID}}"
         X-UMF-Conv: "{{LIBRECHAT_BODY_CONVERSATIONID}}"
 
-# 新建对话时看到的 9 张卡 = 9 个厂商。用户选的是"谁来答"，不是"哪个型号"。
+# 新建对话时看到的模型卡。
+# ★ 排序即用户体验：神模式在最上面（显眼但被标红警告），往下依次是
+#   DeepSeek → ChatGPT → 小米 → 其他 → Claude 垫底。
+# ★ description 的格式是**约定**，不是自由文案：
+#     <能力> · <国产|进口> · <图片|纯文本>
+#   例："聊天 编程 · 进口 · 图片"
+#   前端裁剪层（umf-ui.js 的 parseModelDesc）按 ` · ` 严格切三段：
+#     · 第一段每个词都必须在词表里（聊天 / 编程），否则整行不重绘
+#     · 第二段必须是"国产"或"进口"
+#     · 第三段必须是"图片"或"纯文本"
+#   改文案时少一个空格、写成"图像"、多一段，那一行就不会被重绘成胶囊，
+#   会直接显示原文（宁可显示原文，也不要把原文藏掉又画不出来）。
+#   批量改请用 scripts/patch-model-specs.py，别手改。
 modelSpecs:
   # enforce: true = 模型选择器里只剩下面这几张卡。
   # 不写这个的话，LibreChat 会把内置的 openAI / google / anthropic 端点也列出来 ——
@@ -179,45 +197,72 @@ modelSpecs:
   enforce: true
   prioritize: true
   list:
+    # ---------- 纯展示卡：能看见，但选不了 ----------
+    #
+    # 这张卡不参与任何请求：前端（umf-ui.js 的 data-umf-ghost）把它设成
+    # pointer-events:none，并且拦掉键盘选中，所以永远点不到。
+    # 它存在的唯一目的是让"这东西有多贵"变成一个具体的数字。
+    #
+    # ★ preset.model 写 "gpt" 而不是神模式的代号，是刻意的兜底：
+    #   万一哪天前端裁剪层失效、它真的被选中了，请求会落到最便宜的
+    #   ChatGPT（gpt-4.1-nano，¥0.72/2.88），而不是 ¥216 的那颗。
+    #   展示归展示，绝不能因为一个前端 bug 变成真实账单。
+    - name: "gpt-god-max"
+      label: "ChatGPT 神模式 Max"
+      description: "聊天 编程 · 进口 · 图片 · ¥216/1296"
+      iconURL: "/umf-ui/icons/openai.svg"
+      preset:
+        endpoint: "Brain"
+        model: "gpt"
+
+    # ---------- 神模式：最贵，卡面浅红 + 警告 ----------
+    - name: "claude-god"
+      label: "Claude 神模式"
+      description: "聊天 编程 · 进口 · 图片 · ¥57.6/288"
+      iconURL: "/umf-ui/icons/claude.svg"
+      preset:
+        endpoint: "Brain"
+        model: "claude-god"
+
+    - name: "gpt-god"
+      label: "ChatGPT 神模式"
+      description: "聊天 编程 · 进口 · 图片 · ¥57.6/288"
+      iconURL: "/umf-ui/icons/openai.svg"
+      preset:
+        endpoint: "Brain"
+        model: "gpt-god"
+
+    # ---------- 主力 ----------
+    # ★ 默认卡 = DeepSeek 思考版（站长 2026-11-29 指定，原先挂在 claude-god 上）。
+    #   必须显式标一张：不写 default 的话，LibreChat 的规则是"没有 default
+    #   就取 list[0] 当默认"，而 list[0] 是上面那张**不可选**的展示卡 ——
+    #   新用户一进来就会被它占住，触发器和输入框提示全变成「ChatGPT 神模式
+    #   Max」，实际请求却落到便宜的 ChatGPT 上，是那种"看起来能用、解释
+    #   不清"的坑。
+    #   注：这只管"本地没有上次选的卡"的情况；老浏览器里 localStorage 记着
+    #   上次用的卡时仍以本地为准（清一次缓存即回到这张）。
     - name: "deepseek"
-      label: "DeepSeek"
-      description: "最便宜的通用中文聊天，日常首选"
+      label: "DeepSeek 思考版"
+      description: "聊天 编程 · 国产 · 纯文本 · ¥0.65/1.3"
+      iconURL: "/umf-ui/icons/deepseek.svg"
+      default: true
       preset:
         endpoint: "Brain"
         model: "deepseek"
         greeting: "在呢，今天想聊点什么？"
 
-    - name: "qwen"
-      label: "通义千问"
-      description: "又快又便宜，长文和总结都行"
+    - name: "deepseek-lite"
+      label: "DeepSeek 精简版"
+      description: "聊天 · 国产 · 纯文本 · ¥0.37/4.08"
+      iconURL: "/umf-ui/icons/deepseek.svg"
       preset:
         endpoint: "Brain"
-        model: "qwen"
-
-    - name: "glm"
-      label: "智谱 GLM"
-      description: "便宜，结构化输出稳"
-      preset:
-        endpoint: "Brain"
-        model: "glm"
-
-    - name: "hunyuan"
-      label: "腾讯混元"
-      description: "中文语感自然，单价低"
-      preset:
-        endpoint: "Brain"
-        model: "hunyuan"
-
-    - name: "minimax"
-      label: "MiniMax"
-      description: "长上下文，角色扮演自然（会先想一下）"
-      preset:
-        endpoint: "Brain"
-        model: "minimax"
+        model: "deepseek-lite"
 
     - name: "gpt"
       label: "ChatGPT"
-      description: "GPT 轻量版，够用且便宜；支持看图"
+      description: "聊天 编程 · 进口 · 图片 · ¥0.72/2.88"
+      iconURL: "/umf-ui/icons/openai.svg"
       preset:
         endpoint: "Brain"
         # 故意写带型号的名字：LibreChat 靠模型名里的 vision 关键字
@@ -225,23 +270,83 @@ modelSpecs:
         # 路由仍然落到 gpt 这张卡上（brain 支持「代号+后缀」）。
         model: "gpt-4.1-nano"
 
+    - name: "xiaomi"
+      label: "小米 MiMo"
+      description: "聊天 · 国产 · 纯文本 · ¥1.01/2.02"
+      iconURL: "/umf-ui/icons/xiaomi.svg"
+      preset:
+        endpoint: "Brain"
+        model: "xiaomi"
+
+    - name: "kimi"
+      label: "Kimi"
+      description: "聊天 编程 · 国产 · 纯文本 · ¥4.68/24.55"
+      iconURL: "/umf-ui/icons/kimi.svg"
+      preset:
+        endpoint: "Brain"
+        model: "kimi"
+
+    # ---------- 其余厂商，随便排 ----------
+    - name: "qwen"
+      label: "通义千问"
+      description: "聊天 编程 · 国产 · 纯文本 · ¥0.22/0.94"
+      iconURL: "/umf-ui/icons/qwen.svg"
+      preset:
+        endpoint: "Brain"
+        model: "qwen"
+
+    - name: "glm"
+      label: "智谱 GLM"
+      description: "聊天 编程 · 国产 · 纯文本 · ¥0.44/2.88"
+      iconURL: "/umf-ui/icons/zhipu.svg"
+      preset:
+        endpoint: "Brain"
+        model: "glm"
+
+    - name: "hunyuan"
+      label: "腾讯混元"
+      description: "聊天 · 国产 · 纯文本 · ¥0.25/1.01"
+      iconURL: "/umf-ui/icons/hunyuan.svg"
+      preset:
+        endpoint: "Brain"
+        model: "hunyuan"
+
+    - name: "minimax"
+      label: "MiniMax"
+      description: "聊天 · 国产 · 纯文本 · ¥0.54/2.16"
+      iconURL: "/umf-ui/icons/minimax.svg"
+      preset:
+        endpoint: "Brain"
+        model: "minimax"
+
     - name: "gemini"
       label: "Gemini"
-      description: "便宜、快，长文本和图片都行"
+      description: "聊天 编程 · 进口 · 图片 · ¥0.72/2.88"
+      iconURL: "/umf-ui/icons/gemini.svg"
       preset:
         endpoint: "Brain"
         model: "gemini-2.5-flash-lite"
 
     - name: "grok"
       label: "Grok"
-      description: "风格跳脱；xAI 没有便宜型号，这张卡单价最高"
+      description: "聊天 · 进口 · 图片 · ¥9/18"
+      iconURL: "/umf-ui/icons/grok.svg"
       preset:
         endpoint: "Brain"
         model: "grok"
 
-    - name: "openrouter"
-      label: "聚合"
-      description: "一个 Key 通吃各家，型号由管理员定"
+    # 原来这里有一张「OpenRouter 聚合」卡，已按站长要求删除：
+    # 它 pin 的聊天型号就是 qwen3.7-flash，跟「通义千问」那张卡完全重复，
+    # 名字叫「聚合」却什么也没聚合。
+    # ★ 只删了这张**卡**，provider 本身保留 —— 它还是全站的 Key 池和
+    #   embedding 来源（params 里挂着 embed_model / dimensions），删掉会连带
+    #   记忆检索一起坏。brain 里 openrouter 这条 provider 因此仍然 enabled。
+
+    # ---------- Claude 垫底 ----------
+    - name: "claude"
+      label: "Claude"
+      description: "聊天 编程 · 进口 · 图片 · ¥0.72/3.6"
+      iconURL: "/umf-ui/icons/claude.svg"
       preset:
         endpoint: "Brain"
-        model: "openrouter"
+        model: "claude"

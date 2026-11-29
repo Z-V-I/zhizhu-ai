@@ -19,6 +19,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import time
 from dataclasses import replace
 from typing import Any, Optional
@@ -111,7 +112,88 @@ DEFAULTS: list[dict[str, Any]] = [
     },
 ]
 
-CODE_TO_KEY_ENV = {p["code"]: p["key_env"] for p in DEFAULTS}
+# ---------------------------------------------------------------------------
+# 2026-11 扩充：Claude / Kimi / 小米 走 OpenRouter 一把 Key，外加两个「神模式」。
+#
+# 为什么要单独列 DEFAULTS_EXTRA 而不是塞进上面那张表：
+#   上面那张是「一家厂商一个 Key」的老世界；这几张卡没有自己的 Key，
+#   全部 params.key_from=openrouter（借 Key），模型名带 vendor 前缀。
+#   seed() 对它们只做 INSERT ... DO NOTHING，所以老库升级上来不会覆盖
+#   管理员已经调好的值，新库则开箱可用。
+#
+# no_auto 是什么：
+#   chat_target() 会挑「排序最靠前且可用」的厂商去跑起标题/记忆抽取这类
+#   后台杂活。神模式排在最前面（用户要求），没有这个标记的话，
+#   每发一句话都会用 $180/百万 的模型去起一个标题 —— 那是烧钱，不是功能。
+# ---------------------------------------------------------------------------
+_OR = "https://openrouter.ai/api/v1"
+
+DEFAULTS_EXTRA: list[dict[str, Any]] = [
+    {
+        "code": "claude-god",
+        "label": "Claude 神模式",
+        "kind": "openai",
+        "base_url": _OR,
+        "key_env": "OPENROUTER_API_KEY",
+        "sort": 1,
+        "model_id": "anthropic/claude-fable-5.1",
+        "params": {"key_from": "openrouter", "vendor_prefix": "anthropic/", "no_auto": True},
+    },
+    {
+        "code": "gpt-god",
+        "label": "ChatGPT 神模式",
+        "kind": "openai",
+        "base_url": _OR,
+        "key_env": "OPENROUTER_API_KEY",
+        "sort": 2,
+        "model_id": "openai/gpt-5.5-pro",
+        "params": {"key_from": "openrouter", "vendor_prefix": "openai/", "no_auto": True},
+    },
+    {
+        "code": "deepseek-lite",
+        "label": "DeepSeek 精简版",
+        "kind": "openai",
+        "base_url": _OR,
+        "key_env": "OPENROUTER_API_KEY",
+        "sort": 4,
+        "model_id": "deepseek/deepseek-v4.1-flash",
+        "params": {"key_from": "openrouter", "vendor_prefix": "deepseek/"},
+    },
+    {
+        "code": "kimi",
+        "label": "Kimi",
+        "kind": "openai",
+        "base_url": _OR,
+        "key_env": "OPENROUTER_API_KEY",
+        "sort": 7,
+        "model_id": "moonshotai/kimi-k2.6",
+        "params": {"key_from": "openrouter", "vendor_prefix": "moonshotai/"},
+    },
+    {
+        "code": "xiaomi",
+        "label": "小米 MiMo",
+        "kind": "openai",
+        "base_url": _OR,
+        "key_env": "OPENROUTER_API_KEY",
+        "sort": 6,
+        "model_id": "xiaomi/mimo-v2.6-pro",
+        "params": {"key_from": "openrouter", "vendor_prefix": "xiaomi/"},
+    },
+    {
+        "code": "claude",
+        "label": "Claude",
+        "kind": "openai",
+        "base_url": _OR,
+        "key_env": "OPENROUTER_API_KEY",
+        "sort": 15,
+        "model_id": "anthropic/claude-sonnet-5.5",
+        "params": {"key_from": "openrouter", "vendor_prefix": "anthropic/", "no_auto": True},
+    },
+]
+
+ALL_DEFAULTS: list[dict[str, Any]] = DEFAULTS + DEFAULTS_EXTRA
+
+CODE_TO_KEY_ENV = {p["code"]: p["key_env"] for p in ALL_DEFAULTS}
 
 # 这些参数国内几家收到会直接 400
 # 注意：这里不要再剔 stream_options。剔掉之后上游不返回 usage，
@@ -171,11 +253,16 @@ _TTL = 5.0
 
 
 async def seed() -> None:
-    """首次启动把 8 家写进表；已存在的不动（管理员改过的不能被覆盖）。"""
-    for p in DEFAULTS:
+    """首次启动把厂商写进表；已存在的不动（管理员改过的不能被覆盖）。
+
+    2026-11 起 DEFAULTS_EXTRA 里有几张卡（Claude / Kimi / 小米 / 神模式）
+    是「借 OpenRouter 的 Key + 固定模型名」的成品配置，所以这里连
+    model_id / params / enabled 一起写 —— 新库开箱可用，老库不受影响。
+    """
+    for p in ALL_DEFAULTS:
         await db.execute(
-            """INSERT INTO providers (code, label, kind, base_url, list_url, sort, enabled)
-               VALUES ($1,$2,$3,$4,$5,$6,false)
+            """INSERT INTO providers (code, label, kind, base_url, list_url, sort, enabled, model_id, params)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb)
                ON CONFLICT (code) DO NOTHING""",
             p["code"],
             p["label"],
@@ -183,9 +270,16 @@ async def seed() -> None:
             p["base_url"],
             p.get("list_url"),
             p["sort"],
+            # 老八家没有预设 model_id → 默认关（等管理员在面板里选型号）；
+            # 新卡自带 model_id → 默认开，插上就能用。
+            bool(p.get("enabled", bool(p.get("model_id")))),
+            p.get("model_id"),
+            # params 列是 NOT NULL：没有配置也要写 '{}'，否则整张表插入失败、
+            # brain 起不来（踩过：Application startup failed）。
+            json.dumps(p["params"]) if p.get("params") else "{}",
         )
     # 兼容旧部署：如果这个厂商在环境变量里有 Key，自动填进去（只需一次）
-    for p in DEFAULTS:
+    for p in ALL_DEFAULTS:
         env_key = os.getenv(p["key_env"], "").strip()
         if not env_key:
             continue
@@ -397,6 +491,10 @@ async def target_with(code: str, model: str) -> Optional[upstream.Target]:
 # ---------------------------------------------------------------- 拉模型列表
 
 
+# OpenRouter 模型 id 的变体后缀（见 fetch_models 里的说明）。
+_VARIANT_SUFFIX = re.compile(r":(?:batch|free|online|nitro|floor|extended|thinking|exacto|auto)$", re.I)
+
+
 async def fetch_models(code: str) -> tuple[list[str], str]:
     """问厂商要模型列表。返回 (模型 id 列表, 错误信息)。
 
@@ -456,6 +554,19 @@ async def fetch_models(code: str) -> tuple[list[str], str]:
         err = f"{type(exc).__name__}: {exc}"
 
     ids = sorted(set(i for i in ids if i))
+
+    # ★ 去掉 OpenRouter 的「变体后缀」。
+    #
+    # 借 Key 拉列表时拿到的是 OpenRouter 的全量目录，同一个模型会以好几个身份出现：
+    #   deepseek/deepseek-v4.1-flash          ← 正常模型
+    #   deepseek/deepseek-v4.1-flash:batch    ← 异步批处理
+    #   ...:free / ...:online / ...:nitro / ...:floor / ...:extended
+    # 站长看到的就是"每个代号后面都跟着一个 :batch"，完全分不清哪个能聊。
+    #
+    # 为什么必须去掉 :batch：它是 Batch API（提交任务、过一阵取结果），
+    # 拿它当聊天模型用只会拿到 400，属于"选了就坏的选项"。
+    # 其余变体是路由/计费开关，同一个模型重复出现同样只会造成误选。
+    ids = [i for i in ids if not _VARIANT_SUFFIX.search(i)]
 
     # 借 Key 的情况：只留下本卡那一家厂商的模型
     prefix = ""
@@ -539,10 +650,22 @@ async def chat_target() -> Optional[upstream.Target]:
     """任意一个可用的厂商，给"抽取 / 摘要 / 起标题"这类杂活用。
 
     顺序按 sort，也就是面板里的排列顺序——管理员把便宜的那家放前面即可。
+
+    ★ 但 sort 靠前的现在是「神模式」，它们的单价是普通模型的 100~500 倍。
+      所以带 params.no_auto 的卡在第一轮里跳过：宁可让标题由便宜模型起，
+      也不能让每句话都烧 $180/百万。万一便宜的全挂了，第二轮才允许用它们兜底
+      —— 那时候"有结果"比"省钱"重要。
     """
-    for r in await all_rows():
-        if r["enabled"] and r["model_id"] and r["has_key"]:
-            return await target(r["code"])
+    rows = await all_rows()
+    for allow_no_auto in (False, True):
+        for r in rows:
+            if not (r["enabled"] and r["model_id"] and r["has_key"]):
+                continue
+            if _params(r).get("no_auto") and not allow_no_auto:
+                continue
+            t = await target(r["code"])
+            if t:
+                return t
     return None
 
 

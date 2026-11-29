@@ -129,6 +129,34 @@ def user_count() -> int:
         return 0
 
 
+def existing_ids(user_ids: list[str]) -> set[str]:
+    """给一批 userId（字符串），返回其中**在库里真实存在**的那些。
+
+    用途：判断邀请码的 used_by 是不是变成了孤儿（账号被删、码还留着）。
+    非法字符串（不是 24 位 hex）直接跳过 —— 拼不出 ObjectId 就说明它不可能是真用户，
+    当它不存在比抛异常更合适。
+    """
+    from bson import ObjectId
+
+    oids = []
+    keep: dict[Any, str] = {}
+    for uid in user_ids:
+        try:
+            oid = ObjectId(uid)
+        except Exception:  # noqa: BLE001
+            continue
+        oids.append(oid)
+        keep[oid] = uid
+    if not oids:
+        return set()
+    try:
+        found = col("users").find({"_id": {"$in": oids}}, {"_id": 1})
+        return {keep[doc["_id"]] for doc in found}
+    except Exception:  # noqa: BLE001
+        # 查不出来时"当作都存在"由调用方兜底，这里只把已知异常吞掉
+        raise
+
+
 # ---------------- 对话 ----------------
 
 def list_conversations(user_id: str, limit: int = 100) -> list[dict[str, Any]]:
@@ -284,6 +312,61 @@ def conversation_stats(user_id: str) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001
         log.warning("conversation_stats failed: %s", exc)
         return {"conversations": 0, "messages": 0, "first_at": None, "last_at": None}
+
+
+# ---------------------------------------------------------------- 封禁（唯一的写接口）
+#
+# ★ 这里破了"本模块只读"的规矩，是有意的，而且只破这一处：
+#   封禁必须同时做两件写操作（踢会话 + 废密码），而它们都落在 Mongo 里。
+#   另起一个 mongo_write 模块只会让"哪些字段被改过"更难追。
+#   所以这两个函数放在相邻位置、名字里带 auth_/password，一眼能看出用途。
+
+def auth_snapshot(user_id: str) -> Optional[dict[str, Any]]:
+    """封禁前把"要还原的东西"读出来：密码哈希 + 邮箱。
+
+    返回 None 表示查不到这个人（Mongo 没连 / ID 不对），调用方应当中止封禁 ——
+    连备份都拿不到就动手，恢复时就再也回不去了。
+    """
+    if not ready():
+        return None
+    try:
+        import bson
+
+        oid = bson.ObjectId(user_id)
+        doc = col("users").find_one({"_id": oid}, {"password": 1, "email": 1, "name": 1})
+        if not doc:
+            return None
+        return {
+            "password": doc.get("password") or "",
+            "email": doc.get("email") or "",
+            "name": doc.get("name") or "",
+        }
+    except Exception as exc:  # noqa: BLE001
+        log.warning("auth_snapshot failed for %s: %s", user_id, exc)
+        return None
+
+
+def set_password(user_id: str, hashed: str) -> bool:
+    """直接写 users.password。
+
+    ★ 封禁时写的是字符串 "!"，不是"另一个密码的哈希"。
+      这是 Unix shadow 的老办法：任何 bcrypt 实现对非法哈希都会返回 false，
+      所以这个人既登不进来，也没有"我们替他设的新密码"可以被猜到。
+      实测 bcryptjs.compareSync(任意, "!") === false，不抛异常（这个必须验，
+      有的实现会直接抛，那就把登录接口打成 500 而不是 401 了）。
+    """
+    if not ready():
+        return False
+    try:
+        import bson
+
+        r = col("users").update_one(
+            {"_id": bson.ObjectId(user_id)}, {"$set": {"password": hashed}}
+        )
+        return r.matched_count > 0
+    except Exception as exc:  # noqa: BLE001
+        log.warning("set_password failed for %s: %s", user_id, exc)
+        return False
 
 
 def kick_sessions(user_id: str) -> int:

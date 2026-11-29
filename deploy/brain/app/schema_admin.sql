@@ -87,3 +87,59 @@ CREATE TABLE IF NOT EXISTS user_reviews (
 -- ----------------------------------------------------------------------------
 ALTER TABLE invites ADD COLUMN IF NOT EXISTS auto_email TEXT;
 ALTER TABLE invites ADD COLUMN IF NOT EXISTS pw_enc TEXT;
+
+-- ----------------------------------------------------------------------------
+-- 2026-11 改版：二维码通行证
+--   · 邀请码是"凭据"，但让朋友在手机上敲 10 位码很难受，所以再发一张卡片：
+--     扫码 → 打开带 token 的链接 → 直接进站。
+--   · **token 不是邀请码本身**。它是另生成的一段 32 字节随机串，与 code 分开存，
+--     理由有三个：
+--       ① 邀请码会写在纸上/聊天记录里长期存在，扫码链接必须能单独作废、单独过期
+--       ② 链接会被转发，转发出去的那一份必须能"掐掉"而不影响原码
+--       ③ token 一旦泄漏，泄露的是"这一张卡片"，不是"这个人的账号"
+--   · expires_at 为空 = 永久有效（站长自己用），一般发给朋友都设 24h ~ 7d。
+--   · used_at 只记第一次，用来回答"这张卡到底有没有人扫过"。
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS invite_links (
+    token       TEXT PRIMARY KEY,
+    code        TEXT NOT NULL REFERENCES invites(code) ON DELETE CASCADE,
+    note        TEXT NOT NULL DEFAULT '',
+    created_by  TEXT NOT NULL DEFAULT 'admin',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires_at  TIMESTAMPTZ,
+    revoked     BOOLEAN NOT NULL DEFAULT false,
+    used_at     TIMESTAMPTZ,
+    hits        INT NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_invite_links_code ON invite_links (code);
+CREATE INDEX IF NOT EXISTS idx_invite_links_exp ON invite_links (expires_at);
+
+-- ----------------------------------------------------------------------------
+-- 2026-11 新增：账号封禁（"删除账号"其实是不许访问，不真删内容）
+--
+-- ★ 站长的原话是"删除账号，但不是真把账号内容删掉，可以理解是禁止访问"。
+--   所以这里没有任何 DELETE：对话、记忆、画像全留着，只是这个人进不来。
+--   这样恢复按钮才有意义 —— 真删了就没法恢复。
+--
+-- ★ 一件事必须同时做到，缺一条就等于没封住：
+--     ① 踢掉所有已登录设备（sessions 删行）
+--     ② 废掉密码（改成 "!"：bcryptjs 对非法哈希恒返回 false，登不进来）
+--     ③ 作废他手上的邀请码（否则换个浏览器扫一下又进来了）
+--     ④ 网关按用户 ID 拒绝模型请求（access token 最长还能活 15 分钟）
+--   ④ 是唯一能盖住"已经发出去的 JWT"的那一层，见 main.py 的 chat_completions。
+--
+-- ★ snapshot 存的是"封禁前长什么样"：密码哈希、邀请码原来的 revoked 值。
+--   存 JSONB 而不是开一堆列，是因为以后可能还要备份别的字段（比如 emailVerified），
+--   加字段不该再改一次表结构。
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS user_bans (
+    user_id     TEXT PRIMARY KEY,
+    email       TEXT NOT NULL DEFAULT '',
+    name        TEXT NOT NULL DEFAULT '',
+    banned_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    banned_by   TEXT NOT NULL DEFAULT 'admin',
+    note        TEXT NOT NULL DEFAULT '',
+    released_at TIMESTAMPTZ,                     -- 有值 = 已恢复（保留行，作为审计）
+    snapshot    JSONB NOT NULL DEFAULT '{}'::jsonb
+);
+CREATE INDEX IF NOT EXISTS idx_user_bans_active ON user_bans (released_at) WHERE released_at IS NULL;

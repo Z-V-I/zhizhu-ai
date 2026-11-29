@@ -8,3 +8,7 @@ cryptography==43.*
 python-multipart==0.0.*
 # 后台只读访问 LibreChat 的 Mongo（用户/对话）。后台是旁观者，不写库。
 pymongo==4.*
+# 邀请码二维码。纯 Python、无编译依赖，只用来算矩阵（SVG 由我们自己拼）。
+# 为什么不自己写 QR 编码：RS 纠错和掩码选优是最容易"看起来对、扫不出来"的一段，
+# 用成熟库比炫技重要。
+qrcode==8.*

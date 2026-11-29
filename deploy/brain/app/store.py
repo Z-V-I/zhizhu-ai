@@ -927,3 +927,30 @@ async def correction_digest(user_id: str, *, limit: int = 12) -> str:
             note = (r["note"] or "").strip()
             lines.append(f"- 已更正为：{after}" + (f"（本人说明：{note[:60]}）" if note else ""))
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- 封禁校验
+#
+# 放在 store 而不是 ops：这条判断在**每次模型请求**上都要跑一次，
+# 属于"热路径上的硬约束"，和记忆存取同一层级；放进 ops 会让 main.py
+# 反向依赖后台模块，边界就乱了。
+
+async def is_banned(user_id: str) -> bool:
+    """这个人被停用了吗？
+
+    ★ 查询失败一律当作"没被封"。
+      理由：这是一个每次请求都会跑的旁路检查，而记忆、对话在库里。
+      如果数据库抖一下就把所有人挡在门外，那是比"漏封几分钟"严重得多的事故。
+      封禁的其它三层（踢会话 / 废密码 / 作废邀请码）不依赖这条也能生效。
+    """
+    if not user_id:
+        return False
+    try:
+        row = await db.fetchrow(
+            "SELECT 1 AS hit FROM user_bans WHERE user_id = $1 AND released_at IS NULL",
+            user_id,
+        )
+    except Exception as exc:  # noqa: BLE001
+        log.debug("ban check skipped (%s)", exc)
+        return False
+    return row is not None

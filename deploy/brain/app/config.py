@@ -30,6 +30,15 @@ class Settings:
     secret_key: str = os.getenv("SECRET_KEY", "")
 
     # 模型
+    #
+    # cheap_model 是"杂活模型"：记忆抽取、上下文滚动摘要、画像构建、话题命名、
+    # 导入摘要、管理面板生成文案 —— 全部读这一个值。格式 <厂商代号>:<型号>，
+    # 例 "deepseek:deepseek-flash"（直连）/ "openrouter:qwen/qwen3.7-flash"（中转）。
+    #
+    # 默认值 "cheap-extract" 是个**哨兵**，不是真实模型：它会让解析链落到
+    # providers.chat_target()，也就是「按面板排序取第一个有 Key 且没打 no_auto 的卡」。
+    # 只在全新部署、env 还没配的时候兜底用 —— 它不可预测（改卡片顺序就换模型，
+    # 而且没有任何报错），生产环境一定要显式写成 <厂商>:<型号>。
     cheap_model: str = os.getenv("CHEAP_MODEL", "cheap-extract")
     embed_model: str = os.getenv("EMBED_MODEL", "text-embedding-3-small")
 

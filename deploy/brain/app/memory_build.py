@@ -45,6 +45,7 @@ from typing import Any, Optional
 
 from . import db, extract, llm, mg, store
 from .compress import estimate_tokens
+from .config import settings
 
 log = logging.getLogger("brain.membuild")
 
@@ -145,11 +146,17 @@ async def _ask(system: str, user: str, *, max_tokens: int = 600) -> str:
 
     空回复是这类结构化调用的常见故障（思考型模型把预算花在内联推理上），
     重试并且逐次放宽预算，比换模型便宜。
+
+    ★ 这里原来写死的是 "cheap-extract" —— 那不是任何厂商代号，也不是
+      models.json 里的别名，解析链会一路落到 providers.chat_target()：
+      「按面板排序取第一个有 Key 且没打 no_auto 的卡」。于是画像用哪颗模型
+      取决于管理员有没有拖动过卡片顺序，改一次排序就悄悄换了模型，还没有任何报错。
+      现在跟压缩/抽取一样读 CHEAP_MODEL，一处配置管三件事。
     """
     for attempt in range(2):
         try:
             out = await llm.complete(
-                "cheap-extract",
+                settings.cheap_model,
                 [{"role": "system", "content": system}, {"role": "user", "content": user}],
                 temperature=0.1,
                 max_tokens=max_tokens * (2 ** attempt),

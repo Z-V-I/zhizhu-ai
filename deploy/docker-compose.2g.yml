@@ -15,23 +15,28 @@
 
 services:
   api:
-    # 从 768 降到 560：真到极限时优先牺牲它（重启即可恢复），
+    # 从 768 降到 620：真到极限时优先牺牲它（重启即可恢复），
     # 而不是让内核去挑更贵的目标（Mongo）。
-    mem_limit: 560m
+    mem_limit: 620m
 
   mongodb:
     # ★ 缓存不能设成 0.1 —— MongoDB 有硬性下限：
     #     storage.wiredTiger.engineConfig.cacheSizeGB must be greater than or equal to 0.25
     #   设低于 0.25 不是"省内存"，是直接拒绝启动（容器无限重启）。
-    #   所以这里保持 lite.yml 的 0.25，改用下面的 mem_limit 把总量压住：
-    #   缓存 0.25 GB + 连接/索引开销，在 320 MB 上限内刚好够跑。
-    mem_limit: 320m
+    #   所以这里保持 lite.yml 的 0.25，改用下面的 mem_limit 把总量压住。
+    #
+    # ★ 2026-11 教训：320m 太紧。缓存 0.25GB 是**下限**，但它还要留
+    #   索引构建、连接缓冲、TTL 线程的余量；贴到 320 之后实测
+    #   「api 重启 → 建索引 → mongo 顶到 317/320 → 连接超时 → api 起不来」，
+    #   形成一个自己锁死自己的循环（api 越重启，mongo 越忙）。
+    #   调到 480 后 317→ 约 420 稳定，峰值仍在 2G 机器可承受范围内。
+    mem_limit: 480m
 
   postgres:
     mem_limit: 320m
 
   brain:
-    mem_limit: 280m
+    mem_limit: 300m
 
   caddy:
     mem_limit: 96m

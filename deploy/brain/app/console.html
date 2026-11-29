@@ -223,6 +223,21 @@
   .badge.bad { color: var(--destructive); background: color-mix(in oklab, var(--destructive) 14%, transparent); }
   .badge.outline { background: transparent; border-color: var(--border); color: var(--muted-foreground); }
 
+  /* ---------- 二维码卡片弹层 ---------- */
+  .qr-mask {
+    position: fixed; inset: 0; z-index: 90; display: flex; align-items: center;
+    justify-content: center; padding: 20px;
+    background: color-mix(in oklab, #000 55%, transparent);
+  }
+  .qr-box {
+    width: min(600px, 96vw); max-height: 92vh; overflow: auto;
+    background: var(--card); color: var(--foreground);
+    border: 1px solid var(--border); border-radius: var(--radius-2xl);
+    padding: 18px; box-shadow: 0 24px 60px -20px rgba(0, 0, 0, .45);
+  }
+  .qr-box canvas { display: block; width: 100%; height: auto; border-radius: var(--radius); }
+  .qr-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
   table.tb { width: 100%; border-collapse: collapse; font-size: 13px; }
   table.tb th {
     text-align: left; font-weight: 500; font-size: 11.5px; color: var(--muted-foreground);
@@ -741,24 +756,31 @@
         return;
       }
       var rows = state.users.map(function (u) {
+        var banned = !!u.banned;
         return '<tr>' +
           '<td>' + (u.role === 'ADMIN' ? '<span class="badge warn">管理员</span>' : '<span class="badge outline">用户</span>') + '</td>' +
-          '<td><div style="font-weight:500">' + esc(u.name || u.username || '—') + '</div>' +
+          '<td><div style="font-weight:500' + (banned ? ';opacity:.55' : '') + '">' + esc(u.name || u.username || '—') + '</div>' +
             '<div class="hint" style="margin:0">' + esc(u.email) + '</div></td>' +
+          '<td>' + (banned ? '<span class="badge bad">已停用</span>' : '<span class="badge ok">正常</span>') + '</td>' +
           '<td>' + (u.memories || 0) + '</td>' +
           '<td>' + (u.last_login ? esc(ago(u.last_login.at)) : '<span class="hint">从未</span>') + '</td>' +
           '<td>' + esc(when(u.created_at)) + '</td>' +
-          '<td><button class="btn outline sm" data-uid="' + esc(u.id) + '">查看</button></td>' +
+          '<td style="white-space:nowrap">' +
+            '<button class="btn outline sm" data-uid="' + esc(u.id) + '">查看</button> ' +
+            (banned
+              ? '<button class="btn ghost sm" data-unban="' + esc(u.id) + '" data-name="' + esc(u.name || u.email) + '">恢复</button>'
+              : '<button class="btn ghost sm" data-ban="' + esc(u.id) + '" data-name="' + esc(u.name || u.email) + '">停用</button>') +
+          '</td>' +
         '</tr>';
       }).join('');
 
       $('#page').innerHTML =
         '<div class="card">' +
-          '<div class="card-h"><div><div class="card-t">全部用户</div><div class="card-d">点「查看」进入对话与画像（只读，不能替你发消息）</div></div>' +
+          '<div class="card-h"><div><div class="card-t">全部用户</div><div class="card-d">「停用」不会删除任何内容：对话、记忆、画像全部保留，只是这个人进不来。可随时恢复。</div></div>' +
           '<div class="spacer"></div>' +
           '<input class="input" id="uq" placeholder="搜索邮箱 / 昵称" style="max-width:220px" />' +
           '</div>' +
-          (rows ? '<table class="tb"><thead><tr><th>角色</th><th>用户</th><th>记忆</th><th>最近登录</th><th>注册</th><th></th></tr></thead><tbody>' + rows + '</tbody></table>'
+          (rows ? '<table class="tb"><thead><tr><th>角色</th><th>用户</th><th>状态</th><th>记忆</th><th>最近登录</th><th>注册</th><th></th></tr></thead><tbody>' + rows + '</tbody></table>'
                 : '<div class="empty">还没有用户</div>') +
         '</div>';
 
@@ -773,6 +795,58 @@
       });
       $$('[data-uid]').forEach(function (b) {
         b.addEventListener('click', function () { openUser(b.dataset.uid); });
+      });
+      bindUserActions();
+    });
+  }
+
+  /* 停用 / 恢复的按钮绑定。
+   *
+   * 抽成函数是因为它出现在两个地方：用户列表的每一行，和用户详情页的头部。
+   * 复制两份的下场是"详情页那个按钮点了没反应"——而且只有一个人会发现。
+   *
+   * ★ 停用前必须 confirm，而且要把后果一条条列出来：
+   *   这个动作会把人踢下线、废密码、作废邀请码，看起来很像"删号"。
+   *   不写清"内容不删、随时可恢复"，站长自己都不敢按。 */
+  function bindUserActions() {
+    $$('[data-ban]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var who = b.dataset.name || '这个人';
+        if (!confirm('停用「' + who + '」？\n\n' +
+          '· 所有设备立刻掉线\n' +
+          '· 密码立刻失效，无法重新登录\n' +
+          '· 他手上的邀请码 / 二维码卡片立刻作废\n' +
+          '· 正在进行的模型请求立刻被拒\n\n' +
+          '对话、记忆、画像都不会删除，随时可以恢复。')) return;
+        b.disabled = true;
+        b.textContent = '停用中…';
+        api('/api/ops/users/' + b.dataset.ban + '/ban', { method: 'POST', body: { note: '' } })
+          .then(function (r) {
+            toast('已停用，踢下线 ' + (r.kicked || 0) + ' 个设备');
+            render();
+          })
+          .catch(function (e) {
+            b.disabled = false;
+            b.textContent = '停用';
+            toast('停用失败：' + e.message);
+          });
+      });
+    });
+    $$('[data-unban]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        if (!confirm('恢复「' + (b.dataset.name || '这个人') + '」的访问权限？\n\n密码和邀请码会还原成停用前的样子。')) return;
+        b.disabled = true;
+        b.textContent = '恢复中…';
+        api('/api/ops/users/' + b.dataset.unban + '/unban', { method: 'POST', body: {} })
+          .then(function () {
+            toast('已恢复');
+            render();
+          })
+          .catch(function (e) {
+            b.disabled = false;
+            b.textContent = '恢复';
+            toast('恢复失败：' + e.message);
+          });
       });
     });
   }
@@ -798,7 +872,11 @@
             '<button class="btn ghost sm" id="back-users">← 返回</button>' +
             '<div><div class="card-t">' + esc(u.name || u.email) + '</div><div class="card-d">' + esc(u.email) + '</div></div>' +
             '<div class="spacer"></div>' +
+            (u.banned ? '<span class="badge bad">已停用</span>' : '') +
             '<span class="badge outline">注册 ' + esc(when(u.created_at)) + '</span>' +
+            (u.banned
+              ? '<button class="btn ghost sm" data-unban="' + esc(u.id) + '" data-name="' + esc(u.name || u.email) + '">恢复</button>'
+              : '<button class="btn ghost sm" data-ban="' + esc(u.id) + '" data-name="' + esc(u.name || u.email) + '">停用</button>') +
           '</div>' +
           '<div class="grid-4">' +
             statCard('对话', st.conversations || 0) +
@@ -820,6 +898,7 @@
         '</div>';
 
       $('#back-users').addEventListener('click', function () { location.hash = '#/users'; render(); });
+      bindUserActions();          // 详情页头部也有停用/恢复
       $$('[data-cid]').forEach(function (b) {
         b.addEventListener('click', function () { openConvo(uid, b.dataset.cid); });
       });
@@ -1613,16 +1692,30 @@
       $('#nav-invites').textContent = unused;
 
       var rows = state.invites.map(function (i) {
+        /* 三种"用过了"要分开说，否则站长会以为码坏了：
+         *   revoked            → 已作废
+         *   used_at + alive 假 → 账号已删除（人没了，码还在，可以删）
+         *   used_at + alive 真 → 已注册（对方能登录，码不能删）
+         */
+        var orphan = !!i.used_at && i.alive === false;
         var st = i.revoked ? '<span class="badge bad">已作废</span>'
-               : i.used_at ? '<span class="badge">已使用</span>'
+               : orphan ? '<span class="badge warn">账号已删除</span>'
+               : i.used_at ? '<span class="badge ok">已注册</span>'
                : '<span class="badge ok">可用</span>';
+        var canDelete = !i.used_at || orphan;
         return '<tr>' +
           '<td class="mono-cell" style="font-weight:600">' + esc(i.code) + '</td>' +
           '<td>' + esc(i.nickname) + '</td>' +
           '<td>' + st + '</td>' +
           '<td class="hint">' + (i.used_at ? esc(when(i.used_at)) + '<br>' + esc(i.used_email || '') : (i.expires_at ? '至 ' + esc(when(i.expires_at)) : '长期')) + '</td>' +
           '<td>' + esc(when(i.created_at)) + '</td>' +
-          '<td>' + (!i.used_at && !i.revoked ? '<button class="btn destructive sm" data-revoke="' + esc(i.code) + '">作废</button>' : '') + '</td>' +
+          '<td style="white-space:nowrap">' +
+            (i.revoked ? '' : '<button class="btn sm" data-qr="' + esc(i.code) + '">卡片</button> ') +
+            (!i.used_at && !i.revoked ? '<button class="btn sm" data-revoke="' + esc(i.code) + '">作废</button> ' : '') +
+            (canDelete
+              ? '<button class="btn ghost sm" data-del-invite="' + esc(i.code) + '" data-name="' + esc(i.nickname) + '">删除</button>'
+              : '<button class="btn ghost sm" disabled title="已经注册成账号，删了会丢审计线索；要收回访问权请用「停用」">删除</button>') +
+          '</td>' +
         '</tr>';
       }).join('');
 
@@ -1685,6 +1778,236 @@
             .catch(function (e) { toast(e.message); });
         });
       });
+      $$('[data-del-invite]').forEach(function (b) {
+        b.addEventListener('click', function () {
+          var nm = b.dataset.name || '';
+          if (!confirm('删除邀请码「' + b.dataset.delInvite + '」' + (nm ? '（' + nm + '）' : '') + '？\n\n这个码会从列表里消失，不可恢复。' +
+                       '\n如果它已经注册成账号，请改用「停用」而不是删码。')) return;
+          api('/api/ops/invites/' + encodeURIComponent(b.dataset.delInvite), { method: 'DELETE' })
+            .then(function () { toast('已删除'); render(); })
+            .catch(function (e) { toast(e.message); });
+        });
+      });
+      $$('[data-qr]').forEach(function (b) {
+        b.addEventListener('click', function () { openQrCard(b.dataset.qr); });
+      });
+    });
+  }
+
+  // ---------------- 二维码卡片（海报 + 扫码登录） ----------------
+  //
+  // 为什么在海报上"画"而不是让服务端出图：
+  //   ① 服务端没有字体（python:slim 里连一个中文字体都没有），
+  //      硬画就是一堆方框；浏览器的字体是现成的。
+  //   ② 二维码本身由服务端算（qrcode 库），前端只负责摆位置 ——
+  //      保证"扫得出"这件事不依赖我手写的编码器。
+  //   ③ 一张 1200×1696 的 canvas 转 PNG 只要几十毫秒，没必要占服务器。
+  var POSTER_W = 1200;
+  var POSTER_H = 1696;
+
+  function roundRect(g, x, y, w, h, r) {
+    if (g.roundRect) { g.beginPath(); g.roundRect(x, y, w, h, r); return; }
+    g.beginPath();
+    g.moveTo(x + r, y);
+    g.arcTo(x + w, y, x + w, y + h, r);
+    g.arcTo(x + w, y + h, x, y + h, r);
+    g.arcTo(x, y + h, x, y, r);
+    g.arcTo(x, y, x + w, y, r);
+    g.closePath();
+  }
+
+  function openQrCard(code) {
+    var mask = document.createElement('div');
+    mask.className = 'qr-mask';
+    mask.innerHTML =
+      '<div class="qr-box">' +
+        '<div class="card-t">扫码进入 · ' + esc(code) + '</div>' +
+        '<div class="card-d" style="margin:6px 0 14px">朋友扫这张卡就直接进站，不用输邀请码。卡片可以单独作废，过期自动失效。</div>' +
+        '<div class="qr-row">' +
+          '<select class="select" id="qr-hours" style="max-width:150px">' +
+            '<option value="1">1 小时</option>' +
+            '<option value="24" selected>24 小时</option>' +
+            '<option value="168">7 天</option>' +
+            '<option value="720">30 天</option>' +
+            '<option value="0">永久</option>' +
+          '</select>' +
+          '<button class="btn" id="qr-make">生成卡片</button>' +
+          '<button class="btn ghost" id="qr-close" style="margin-left:auto">关闭</button>' +
+        '</div>' +
+        '<div id="qr-stage" class="hint" style="margin-top:6px">选有效期，然后点「生成卡片」</div>' +
+      '</div>';
+    document.body.appendChild(mask);
+    function close() { if (mask.parentNode) mask.parentNode.removeChild(mask); }
+    mask.addEventListener('click', function (e) { if (e.target === mask) close(); });
+    mask.querySelector('#qr-close').addEventListener('click', close);
+
+    mask.querySelector('#qr-make').addEventListener('click', function () {
+      var btn = this;
+      var hours = Number(mask.querySelector('#qr-hours').value);
+      btn.disabled = true;
+      api('/api/ops/invites/' + encodeURIComponent(code) + '/qr', {
+        method: 'POST',
+        body: { hours: hours }
+      }).then(function (r) {
+        var stage = mask.querySelector('#qr-stage');
+        stage.innerHTML = '<div class="hint">正在合成海报…</div>';
+        buildPoster(r, code).then(function (canvas) {
+          stage.innerHTML = '';
+          stage.appendChild(canvas);
+          var bar = document.createElement('div');
+          bar.className = 'qr-row';
+          bar.style.marginTop = '12px';
+          bar.innerHTML =
+            '<button class="btn sm" id="qr-dl">下载海报</button>' +
+            '<button class="btn sm outline" id="qr-copy">复制链接</button>' +
+            '<span class="hint" id="qr-tip" style="margin:0"></span>';
+          stage.appendChild(bar);
+          stage.querySelector('#qr-dl').addEventListener('click', function () {
+            var a = document.createElement('a');
+            a.download = 'zhizhu-' + code.replace(/[^A-Za-z0-9]/g, '') + '.png';
+            a.href = canvas.toDataURL('image/png');
+            a.click();
+          });
+          stage.querySelector('#qr-copy').addEventListener('click', function () {
+            var tip = stage.querySelector('#qr-tip');
+            var done = function () { tip.textContent = '链接已复制'; };
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              navigator.clipboard.writeText(r.url).then(done, function () { prompt('复制这个链接', r.url); });
+            } else {
+              prompt('复制这个链接', r.url);
+            }
+          });
+          btn.disabled = false;
+        }).catch(function (e) {
+          stage.innerHTML = '<div class="hint" style="color:var(--destructive)">' + esc(e.message || '生成失败') + '</div>';
+          btn.disabled = false;
+        });
+      }).catch(function (e) {
+        toast(e.message);
+        btn.disabled = false;
+      });
+    });
+  }
+
+  /* 把海报画出来。坐标是按 1200×1696 的底图量的：
+   *   · 右上 "festa / 2021 BTS" 那一块 → 白标签，写站名
+   *   · 正中 → 大二维码（扫码的人第一眼就该看到它）
+   *   · 左下 611/612 那两块 → 白卡：域名 / 邀请码 / 手输提示 / 版权
+   * 换底图时只需要改这几个常量。 */
+  function buildPoster(rec, code) {
+    return new Promise(function (resolve, reject) {
+      var canvas = document.createElement('canvas');
+      canvas.width = POSTER_W;
+      canvas.height = POSTER_H;
+      var g = canvas.getContext('2d');
+      var bg = new Image();
+      bg.onerror = function () { reject(new Error('海报底图加载失败')); };
+      bg.onload = function () {
+        g.drawImage(bg, 0, 0, POSTER_W, POSTER_H);
+
+        var CN = '"PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif';
+        var MONO = 'ui-monospace, "SF Mono", Consolas, monospace';
+
+        /* 一块白色圆角卡（阴影 + 淡紫描边）。三处都是它，抽出来免得改一处漏两处。 */
+        function whiteCard(x, y, w, h, r) {
+          g.save();
+          g.shadowColor = 'rgba(30,20,80,.20)';
+          g.shadowBlur = 26;
+          g.shadowOffsetY = 9;
+          g.fillStyle = 'rgba(255,255,255,.97)';
+          roundRect(g, x, y, w, h, r);
+          g.fill();
+          g.restore();
+          g.save();
+          g.strokeStyle = 'rgba(59,31,168,.16)';
+          g.lineWidth = 2;
+          roundRect(g, x, y, w, h, r);
+          g.stroke();
+          g.restore();
+        }
+
+        /* ---- 右上：白标签盖掉 festa / 2021 BTS ---- */
+        // 「知猪」要压得住右上那块地方：字号 86px，卡片比文字再宽出一截，
+        // 底边 10+208=218 正好把 festa 与 2021 BTS 两行一起盖掉。
+        whiteCard(736, 10, 434, 208, 26);
+        g.save();
+        g.textAlign = 'left';
+        g.textBaseline = 'alphabetic';
+        g.fillStyle = '#3b1fa8';
+        g.font = '800 86px ' + CN;
+        g.fillText('知猪', 778, 122);
+        g.fillStyle = 'rgba(59,31,168,.8)';
+        g.font = '500 21px ' + CN;
+        g.fillText('A I · T H I N K I N G', 780, 168);
+        g.restore();
+
+        /* ---- 正中：二维码 ---- */
+        // 画布中心 (600, 848)：卡片 500 → 左上 (350, 598)，码 440 → 左上 (380, 628)，
+        // 两边各留 30 白边。二维码 SVG 自带静区，30 足够扫。
+        whiteCard(350, 598, 500, 500, 32);
+
+        var qr = new Image();
+        qr.onerror = function () { reject(new Error('二维码生成失败')); };
+        qr.onload = function () {
+          g.drawImage(qr, 380, 628, 440, 440);
+
+          /* ---- 左下：信息卡 ---- */
+          // 高度从 316 收到 292、顶边下移到 1376：原来的卡上方空出一大片，
+          // 文字全挤在底部，看起来像"没排满"。
+          whiteCard(44, 1376, 900, 292, 30);
+
+          g.save();
+          g.textAlign = 'left';
+          g.textBaseline = 'alphabetic';
+
+          g.fillStyle = '#18181b';
+          g.font = '800 44px ' + CN;
+          g.fillText('知猪', 80, 1424);
+
+          g.fillStyle = '#52525b';
+          g.font = '500 22px ' + CN;
+          g.fillText('chat.example.com', 80, 1462);
+
+          // 细分割线，把"我是谁"和"怎么进来"分开
+          g.strokeStyle = 'rgba(24,24,27,.10)';
+          g.lineWidth = 1.5;
+          g.beginPath();
+          g.moveTo(80, 1490);
+          g.lineTo(908, 1490);
+          g.stroke();
+
+          // 邀请码：标签灰色 + 值加粗放大
+          g.fillStyle = '#71717a';
+          g.font = '500 19px ' + CN;
+          g.fillText('邀请码：', 80, 1540);
+          var labelW = g.measureText('邀请码：').width;
+
+          g.fillStyle = '#3b1fa8';
+          g.font = '700 36px ' + MONO;
+          g.fillText(code, 80 + labelW + 6, 1541);
+
+          /* 浅红提示：扫码失败的人（微信里没相机权限、或者图被压糊了）
+           * 唯一还能自救的路就是手输，所以这句必须显眼。 */
+          g.fillStyle = '#e11d48';
+          g.font = '600 20px ' + CN;
+          g.fillText('访问 chat.example.com，输入邀请码即可登录', 80, 1594);
+
+          g.fillStyle = '#a1a1aa';
+          g.font = '400 16px ' + CN;
+          g.fillText('© 2026 Zvi. All rights reserved.', 80, 1638);
+
+          g.textAlign = 'right';
+          g.font = '400 15px ' + CN;
+          // 右边界要算在卡片内侧（44+900-36=908）。
+          // 直接写 984 会跑到卡片圆角外面，被海报边缘切掉半行字。
+          g.fillText(rec.expires_at ? '有效期至 ' + when(rec.expires_at) : '长期有效', 908, 1638);
+          g.restore();
+
+          resolve(canvas);
+        };
+        qr.src = '/api/ops/qr/' + encodeURIComponent(rec.token) + '.svg?px=8';
+      };
+      bg.src = '/umf-ui/poster.jpg?t=' + Date.now();
     });
   }
 
@@ -1701,7 +2024,13 @@
         return '<tr>' +
           '<td>' + esc(when(e.at)) + '</td>' +
           '<td>' + (e.actor === 'admin' ? '<span class="badge warn">管理员</span>' : '<span class="badge outline">用户</span>') + '</td>' +
-          '<td class="wrap-any">' + esc(e.email || '—') + (e.reason ? '<div class="hint" style="margin:0">' + esc(e.reason) + '</div>' : '') + '</td>' +
+          '<td class="wrap-any">' +
+            (e.name
+              ? '<div style="font-weight:500">' + esc(e.name) + '</div>' +
+                '<div class="hint" style="margin:0">' + esc(e.email || '') + '</div>'
+              : esc(e.email || '—')) +
+            (e.reason ? '<div class="hint" style="margin:0">' + esc(e.reason) + '</div>' : '') +
+          '</td>' +
           '<td>' + (e.ok ? '<span class="badge ok">成功</span>' : '<span class="badge bad">失败</span>') + '</td>' +
           '<td class="mono-cell">' + esc(e.ip || '—') + '</td>' +
           '<td class="hint" style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(e.user_agent || '') + '</td>' +

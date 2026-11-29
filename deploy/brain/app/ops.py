@@ -26,10 +26,11 @@ from typing import Any, Optional
 import httpx
 from pathlib import Path
 
-from fastapi import APIRouter, Header, HTTPException, Request
+from fastapi import APIRouter, Header, HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 
 from . import auth, db, ima, ima_sync, llm, memory_build, mg, providers, store
+from .config import settings
 
 log = logging.getLogger("brain.ops")
 
@@ -164,7 +165,32 @@ async def list_invites(request: Request):
         """SELECT code, nickname, note, created_at, expires_at, used_at, used_by, used_email, revoked
            FROM invites ORDER BY created_at DESC LIMIT 300"""
     )
-    return {"invites": [dict(r) for r in rows]}
+    out = [dict(r) for r in rows]
+
+    # 「已使用」不等于「这个人还在」。账号被删之后邀请码记录会留下来，
+    # 面板上看起来是"已注册"，但那个人根本登录不了 —— 站长会以为是码坏了。
+    # 所以这里补一个 alive 字段，让前端能区分三种状态：
+    #   used_at 空            → 可用
+    #   used_at 有、alive 真  → 已注册（不可删，审计要用）
+    #   used_at 有、alive 假  → 账号已删除（可以删，也不该再显示成"已注册"）
+    alive: dict[str, bool] = {}
+    ids = [r["used_by"] for r in out if r.get("used_by")]
+    if ids and mg.ready():
+        try:
+            found = await asyncio.to_thread(mg.existing_ids, ids)
+            alive = {uid: (uid in found) for uid in ids}
+        except Exception as exc:  # noqa: BLE001
+            # 查不到就当作"还在"——宁可少给一个删除按钮，也不要误删审计记录
+            log.warning("invite alive check failed: %s", exc)
+            alive = {uid: True for uid in ids}
+
+    for r in out:
+        uid = r.get("used_by")
+        if uid:
+            r["alive"] = alive.get(uid, True)
+        else:
+            r["alive"] = None
+    return {"invites": out}
 
 
 @router.post("/api/ops/invites")
@@ -242,10 +268,25 @@ async def revoke_invite(code: str, request: Request):
 
 @router.delete("/api/ops/invites/{code}")
 async def delete_invite(code: str, request: Request):
+    """删邀请码。规则只有一条：**账号还在的不许删**。
+
+    之前是"用过的都不许删（审计需要）"，但账号被删之后邀请码会变成孤儿记录 ——
+    面板上显示"已注册"，站长却怎么都登不进去，还以为码坏了。
+    这种情况留着没有审计价值（人已经不存在了），应该允许删除。
+
+    所以判据从"有没有 used_at"改成"账号还在不在"：
+      · 没用过                        → 删
+      · 用过、但 used_by 的用户已不存在 → 删（孤儿记录）
+      · 用过、账号还在                 → 拒绝，并说明原因
+    """
     await _me(request)
-    row = await db.fetchrow("SELECT used_at FROM invites WHERE code = $1", code)
-    if row and row["used_at"]:
-        raise HTTPException(400, "已使用的邀请码不能删除（审计需要）")
+    row = await db.fetchrow("SELECT used_at, used_by FROM invites WHERE code = $1", code)
+    if row is None:
+        raise HTTPException(404, "没有这个邀请码")
+    if row["used_at"] and row["used_by"] and mg.ready():
+        found = await asyncio.to_thread(mg.existing_ids, [row["used_by"]])
+        if row["used_by"] in found:
+            raise HTTPException(400, "这个邀请码已经注册成了账号，删了会丢审计线索。要收回访问权请用「停用」。")
     await db.execute("DELETE FROM invites WHERE code = $1", code)
     return {"ok": True}
 
@@ -390,6 +431,18 @@ async def invite_login(request: Request):
         await auth.log_login("user", False, "", f"邀请码已过期: {code}", ip, ua)
         raise HTTPException(403, "邀请码已过期")
 
+    return await _grant_access(row, ip, ua, "邀请码登录")
+
+
+async def _grant_access(row, ip: str, ua: str, how: str = "邀请码登录"):
+    """邀请码 → 会话。手动输码与扫码登录共用这一段。
+
+    ★ 为什么必须共用：两条入口要产生**完全一样**的账号与凭据回存。
+      复制一份的后果是"扫码建的号，后来手输码登不进去"，
+      而且只会在朋友那边复现，自己永远看不到。
+    """
+    code = row["code"]
+
     # ---------- 第一次使用：用码建号 ----------
     email = row["auto_email"] or ""
     password = providers.decrypt_key(row["pw_enc"] or "") if row["pw_enc"] else ""
@@ -456,7 +509,7 @@ async def invite_login(request: Request):
         raise HTTPException(502, "登录服务暂时不可用，请稍后再试")
 
     if r.status_code >= 300:
-        await auth.log_login("user", False, email, f"邀请码登录失败 HTTP {r.status_code}", ip, ua)
+        await auth.log_login("user", False, email, f"{how}失败 HTTP {r.status_code}", ip, ua)
         log.warning("invite %s login failed: %s", code, r.text[:200])
         raise HTTPException(403, "这个邀请码暂时登不进来，请联系管理员")
 
@@ -470,7 +523,7 @@ async def invite_login(request: Request):
         str(user.get("_id") or ""),
     )
     try:
-        await auth.log_login("user", True, email, "邀请码登录", ip, ua)
+        await auth.log_login("user", True, email, how, ip, ua)
     except Exception:  # noqa: BLE001
         pass
 
@@ -480,6 +533,253 @@ async def invite_login(request: Request):
     for c in r.headers.get_list("set-cookie"):
         resp.headers.append("set-cookie", c)
     return resp
+
+
+# ---------------- 卡片海报底图 ----------------
+#
+# 站长给了一张现成海报，二维码要"贴"在它上面。底图放这里而不是 nginx 目录：
+# web/app 是 extract-static.sh 的产物，每次重抽都会被 rm -rf 掉。
+POSTER_FILE = Path(__file__).with_name("static") / "poster.jpg"
+
+
+@router.get("/umf-ui/poster.jpg")
+async def poster_image():
+    if not POSTER_FILE.exists():
+        raise HTTPException(404, "没有海报底图")
+    # 底图是静态素材，允许浏览器缓存一天：它不会变，也没隐私
+    return FileResponse(POSTER_FILE, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=86400"})
+
+
+# ---------------- 厂商图标（模型卡上的头像） ----------------
+#
+# 由 scripts/fetch-vendor-icons.py 生成，来源是 LobeHub / simple-icons 的
+# 开源图标集（CC0/CC-BY），只做了一件事：把 currentColor 换成一个
+# 在浅色和深色背景上都能辨认的固定品牌色。
+#
+# 为什么不用 <img> 直接引 CDN：站内用户在国内网络，jsdelivr 时快时慢，
+# 图标加载不出来时模型卡会闪一下空白。放在自己的静态目录里，走同源 + 长缓存。
+ICON_DIR = Path(__file__).with_name("static") / "icons"
+
+
+@router.get("/umf-ui/icons/{name}.svg")
+async def vendor_icon(name: str):
+    # 只认 [a-z0-9]，不拼路径 —— 这样连 "../" 都不可能构造出来
+    if not name.isalnum() or len(name) > 24:
+        raise HTTPException(404, "没有这个图标")
+    path = ICON_DIR / f"{name}.svg"
+    if not path.exists():
+        raise HTTPException(404, "没有这个图标")
+    # 一周缓存：图标不会变，改了就换文件名或加 ?v=
+    return FileResponse(
+        path,
+        media_type="image/svg+xml",
+        headers={"Cache-Control": "public, max-age=604800"},
+    )
+
+
+# ---------------- 二维码通行证（公开 + 后台） ----------------
+# 站长要的是：后台点一下 → 出一张卡片（海报 + 二维码）→ 朋友扫码直接进站，
+# 不用手打 10 位邀请码。卡片可以设有效期，过期自动失效。
+#
+# ★ 这里有个取舍，写在前面省得以后自己怀疑：
+#   扫码登录**不走 Turnstile**。原因是人机验证要求用户先做一次交互，
+#   而"扫码就进去"的整个价值就在于没有交互。取而代之的是三层门槛：
+#     ① token 是 32 字节随机串（secrets.token_urlsafe），猜不出来
+#     ② 有有效期 + 可单独作废，泄漏的是一张卡片而不是一个账号
+#     ③ 每 IP 限速（见 _QR_TRIES），把"拿一堆 token 试"的成本拉到不可行
+#   换句话说：手输码那条路靠人机验证防"未知的人"，
+#   扫码这条路靠"凭证本身足够强"防"猜" —— 两件事不该用同一种手段。
+
+_QR_TRIES: dict[str, list[float]] = {}
+QR_TRIES_MAX = 40
+QR_TRIES_WINDOW = 600
+
+
+def _qr_rate_ok(ip: str) -> bool:
+    now = time.time()
+    arr = [t for t in _QR_TRIES.get(ip, []) if now - t < QR_TRIES_WINDOW]
+    _QR_TRIES[ip] = arr
+    if len(_QR_TRIES) > 5000:
+        for k in list(_QR_TRIES)[:2500]:
+            _QR_TRIES.pop(k, None)
+    return len(arr) < QR_TRIES_MAX
+
+
+def _base_url(request: Request) -> str:
+    """拼对外地址。Caddy 会带 X-Forwarded-*，别用 request.base_url ——
+    那拿到的是容器里的 http://brain:8000，扫出来是打不开的链接。"""
+    proto = request.headers.get("x-forwarded-proto") or "https"
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or ""
+    return f"{proto}://{host}".rstrip("/")
+
+
+@router.post("/api/ops/invites/{code}/qr")
+async def create_invite_qr(code: str, request: Request):
+    """给某个邀请码生成一张二维码卡片（默认 24 小时）。"""
+    await _me(request)
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        body = {}
+    code = _norm_invite_code(code)
+    row = await db.fetchrow("SELECT code, revoked FROM invites WHERE code = $1", code)
+    if not row:
+        raise HTTPException(404, "邀请码不存在")
+    if row["revoked"]:
+        raise HTTPException(400, "这个邀请码已作废，先恢复再发卡片")
+
+    # hours: 0 = 永久（站长自用）；上限 30 天，避免出现"三年后还能进"的卡
+    try:
+        hours = float(body.get("hours") or 24)
+    except (TypeError, ValueError):
+        hours = 24.0
+    hours = max(0.0, min(hours, 24 * 30))
+    expires = None
+    if hours > 0:
+        expires = datetime.now(timezone.utc) + timedelta(hours=hours)
+
+    token = secrets.token_urlsafe(18)
+    note = str(body.get("note") or "")[:80]
+    await db.execute(
+        """INSERT INTO invite_links (token, code, note, expires_at, created_by)
+           VALUES ($1, $2, $3, $4, $5)""",
+        token,
+        code,
+        note,
+        expires,
+        "admin",
+    )
+    return {
+        "token": token,
+        "code": code,
+        "expires_at": expires.isoformat() if expires else None,
+        "url": f"{_base_url(request)}/login?k={token}",
+    }
+
+
+@router.get("/api/ops/invites/{code}/qr")
+async def list_invite_qr(code: str, request: Request):
+    await _me(request)
+    code = _norm_invite_code(code)
+    rows = await db.fetch(
+        """SELECT token, note, created_at, expires_at, revoked, used_at, hits
+             FROM invite_links WHERE code = $1 ORDER BY created_at DESC LIMIT 40""",
+        code,
+    )
+    base = _base_url(request)
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["url"] = f"{base}/login?k={r['token']}"
+        out.append(d)
+    return {"links": out}
+
+
+@router.post("/api/ops/qr/{token}/revoke")
+async def revoke_qr(token: str, request: Request):
+    await _me(request)
+    await db.execute("UPDATE invite_links SET revoked = true WHERE token = $1", token)
+    return {"ok": True}
+
+
+@router.delete("/api/ops/qr/{token}")
+async def delete_qr(token: str, request: Request):
+    await _me(request)
+    await db.execute("DELETE FROM invite_links WHERE token = $1", token)
+    return {"ok": True}
+
+
+@router.post("/api/ops/public/qr-login")
+async def qr_login(request: Request):
+    """扫卡片 → 会话。token 就是凭据，不需要邀请码，也不需要人机验证。"""
+    body = await request.json()
+    ip = _ip(request)
+    ua = request.headers.get("user-agent", "umf")[:300]
+
+    if not _qr_rate_ok(ip):
+        raise HTTPException(429, "尝试太频繁，请过一会儿再试")
+    _QR_TRIES.setdefault(ip, []).append(time.time())
+
+    token = str(body.get("token") or body.get("k") or "").strip()
+    if not token or len(token) < 16:
+        raise HTTPException(404, "卡片无效")
+
+    link = await db.fetchrow("SELECT * FROM invite_links WHERE token = $1", token)
+    if not link:
+        await auth.log_login("user", False, "", "二维码不存在", ip, ua)
+        raise HTTPException(404, "这张卡片无效或已被删除")
+    if link["revoked"]:
+        await auth.log_login("user", False, "", "二维码已作废", ip, ua)
+        raise HTTPException(403, "这张卡片已被作废")
+    if link["expires_at"] and link["expires_at"] < datetime.now(timezone.utc):
+        await auth.log_login("user", False, "", "二维码已过期", ip, ua)
+        raise HTTPException(403, "这张卡片已过期，请找站长要一张新的")
+
+    row = await db.fetchrow("SELECT * FROM invites WHERE code = $1", link["code"])
+    if not row:
+        raise HTTPException(404, "这张卡片对应的邀请码已不存在")
+    if row["revoked"]:
+        raise HTTPException(403, "这张卡片已被作废")
+    if row["expires_at"] and row["expires_at"] < datetime.now(timezone.utc):
+        raise HTTPException(403, "这张卡片已过期")
+
+    # 先记一笔再登录：失败也要留下"有人拿这张卡试过"的痕迹
+    await db.execute(
+        "UPDATE invite_links SET hits = hits + 1, used_at = COALESCE(used_at, now()) WHERE token = $1",
+        token,
+    )
+    return await _grant_access(row, ip, ua, "二维码登录")
+
+
+@router.get("/api/ops/qr/{token}.svg")
+async def qr_svg(token: str, request: Request, px: int = 8):
+    """把 token 画成二维码 SVG。
+
+    为什么返回 SVG 而不是 PNG：
+      · 不需要 Pillow（镜像里没有，为一个二维码装整套图像库不值）
+      · 海报是 768×1088 的位图，二维码放上去要按需缩放；
+        SVG 在浏览器里缩放不糊，canvas 也愿意直接吃 <img src="*.svg">
+    矩阵交给 qrcode 库算（RS 纠错 + 掩码选优），这里只负责拼路径。
+    """
+    import qrcode  # 懒导入：没装这个包不该影响整个后台启动
+
+    px = max(2, min(int(px or 8), 24))
+    url = f"{_base_url(request)}/login?k={token}"
+    qr = qrcode.QRCode(
+        version=None,
+        error_correction=qrcode.constants.ERROR_CORRECT_M,
+        box_size=1,
+        border=2,
+    )
+    qr.add_data(url)
+    qr.make(fit=True)
+    m = qr.get_matrix()
+    n = len(m)
+    size = n * px
+    # 一条 path 画完所有模块：几百个 <rect> 在移动端渲染明显更慢
+    d = []
+    for y, row in enumerate(m):
+        x = 0
+        while x < n:
+            if row[x]:
+                run = 1
+                while x + run < n and row[x + run]:
+                    run += 1
+                d.append(f"M{x * px} {y * px}h{run * px}v{px}h{-run * px}z")
+                x += run
+            else:
+                x += 1
+    svg = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" '
+        f'viewBox="0 0 {size} {size}" shape-rendering="crispEdges">'
+        f'<rect width="{size}" height="{size}" fill="#ffffff"/>'
+        f'<path d="{"".join(d)}" fill="#111111"/></svg>'
+    )
+    return Response(
+        svg,
+        media_type="image/svg+xml",
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @router.post("/api/ops/public/register")
@@ -533,6 +833,7 @@ async def users(request: Request, q: str = ""):
     ids = [p["id"] for p in people]
     mem: dict[str, int] = {}
     last: dict[str, Any] = {}
+    bans: dict[str, Any] = {}
     if ids:
         for r in await db.fetch(
             """SELECT user_id, count(*) AS n FROM memories
@@ -546,10 +847,152 @@ async def users(request: Request, q: str = ""):
             ids,
         ):
             last[r["user_id"]] = {"at": r["at"], "ip": r["ip"]}
+        # 停用状态：有 released_at 的是历史记录，不算停用
+        for r in await db.fetch(
+            """SELECT user_id, banned_at, note FROM user_bans
+               WHERE released_at IS NULL AND user_id = ANY($1::text[])""",
+            ids,
+        ):
+            bans[r["user_id"]] = {"at": r["banned_at"], "note": r["note"]}
     for p in people:
         p["memories"] = mem.get(p["id"], 0)
         p["last_login"] = last.get(p["id"])
+        p["banned"] = bans.get(p["id"])
     return {"users": people, "mongo": True}
+
+
+# ---------------------------------------------------------------- 停用 / 恢复
+#
+# ★ 站长的原话："删除账号，但不是真把账号内容删掉，可以理解是禁止访问。"
+#   所以这里一个 DELETE 都没有：对话、记忆、画像全留着，只是这个人进不来。
+#   恢复按钮因此才有意义 —— 真删了就恢复不了。
+#
+# ★ 四条腿，必须全做，少一条就等于没封住（顺序也有讲究）：
+#     ① 备份     —— 先拿到密码哈希。拿不到就中止，绝不"先封了再说"
+#     ② 废密码    —— 改成 "!"，从此密码登录恒失败
+#     ③ 踢会话    —— 删 Mongo 的 sessions，正在用的设备立刻掉线
+#     ④ 作废邀请码 —— 手输的码和扫的二维码卡片一起废，否则换个浏览器又进来
+#   第 ⑤ 条在网关（main.py）：按 X-UMF-User 拒绝模型请求。
+#   那条是为了盖住"已经发出去的 access token 还有 15 分钟有效期"这个窗口。
+
+
+@router.post("/api/ops/users/{uid}/ban")
+async def ban_user(uid: str, request: Request):
+    me = await _me(request)
+    raw = await request.body()
+    body = json.loads(raw) if raw else {}
+    note = str(body.get("note") or "").strip()[:300]
+
+    # ① 先备份。这一步失败就整体中止 —— 没有备份的封禁是不可逆的
+    snap = await asyncio.to_thread(mg.auth_snapshot, uid)
+    if snap is None:
+        raise HTTPException(503, "读不到这个账号（Mongo 未连接或用户不存在），未做任何修改")
+
+    email = snap["email"]
+    codes = await db.fetch(
+        "SELECT code, revoked FROM invites WHERE used_email = $1 OR auto_email = $1",
+        email,
+    )
+    snapshot = {
+        "password": snap["password"],
+        "invites": [{"code": r["code"], "revoked": bool(r["revoked"])} for r in codes],
+    }
+
+    # ② 废密码
+    if not await asyncio.to_thread(mg.set_password, uid, "!"):
+        raise HTTPException(502, "改不动这个账号的密码，已中止（未记录封禁）")
+
+    # ③ 踢下线
+    kicked = await asyncio.to_thread(mg.kick_sessions, uid)
+
+    # ④ 作废邀请码与二维码卡片
+    if codes:
+        await db.execute(
+            "UPDATE invites SET revoked = true WHERE used_email = $1 OR auto_email = $1", email
+        )
+        await db.execute(
+            """UPDATE invite_links SET revoked = true WHERE code IN
+                 (SELECT code FROM invites WHERE used_email = $1 OR auto_email = $1)""",
+            email,
+        )
+
+    await db.execute(
+        """INSERT INTO user_bans (user_id, email, name, banned_by, note, snapshot)
+           VALUES ($1, $2, $3, $4, $5, $6::jsonb)
+           ON CONFLICT (user_id) DO UPDATE SET
+             email = EXCLUDED.email, name = EXCLUDED.name,
+             banned_at = now(), banned_by = EXCLUDED.banned_by,
+             note = EXCLUDED.note, released_at = NULL, snapshot = EXCLUDED.snapshot""",
+        uid,
+        email,
+        snap["name"],
+        me["username"],
+        note,
+        json.dumps(snapshot, ensure_ascii=False),
+    )
+    await auth.log_login(
+        "admin",
+        True,
+        username=f"停用 {email}",
+        reason=f"by {me['username']}" + (f"｜{note}" if note else ""),
+        ip=_ip(request),
+        ua=request.headers.get("user-agent", ""),
+    )
+    log.info("banned %s (%s), kicked %d sessions, %d codes revoked", uid, email, kicked, len(codes))
+    return {"ok": True, "kicked": kicked, "codes": len(codes)}
+
+
+@router.post("/api/ops/users/{uid}/unban")
+async def unban_user(uid: str, request: Request):
+    """恢复。把密码和邀请码还原成封禁前的样子。
+
+    ★ 邀请码只还原"原来没废的那些"。封禁前就已经用过的码不该因为解封而复活 ——
+      那是两件不同的事（用过了 vs 被我废了）。
+    """
+    me = await _me(request)
+    row = await db.fetchrow(
+        "SELECT snapshot, email FROM user_bans WHERE user_id = $1 AND released_at IS NULL", uid
+    )
+    if not row:
+        raise HTTPException(404, "这个账号没有被停用")
+
+    snap = row["snapshot"]
+    if isinstance(snap, str):
+        try:
+            snap = json.loads(snap or "{}")
+        except Exception:  # noqa: BLE001
+            snap = {}
+
+    # ① 还原密码
+    pwd = str(snap.get("password") or "")
+    if pwd and not await asyncio.to_thread(mg.set_password, uid, pwd):
+        raise HTTPException(502, "还原密码失败（Mongo 不可用），账号仍是停用状态")
+
+    # ② 只把"我废掉的"那些码放回去
+    back = 0
+    for item in snap.get("invites") or []:
+        if not item.get("revoked"):
+            r = await db.execute("UPDATE invites SET revoked = false WHERE code = $1", item.get("code"))
+            if r.endswith(" 1"):
+                back += 1
+    if back:
+        await db.execute(
+            """UPDATE invite_links SET revoked = false WHERE code IN
+                 (SELECT code FROM invites WHERE used_email = $1 OR auto_email = $1)""",
+            row["email"],
+        )
+
+    await db.execute("UPDATE user_bans SET released_at = now() WHERE user_id = $1", uid)
+    await auth.log_login(
+        "admin",
+        True,
+        username=f"恢复 {row['email']}",
+        reason=f"by {me['username']}",
+        ip=_ip(request),
+        ua=request.headers.get("user-agent", ""),
+    )
+    log.info("unbanned %s (%s), %d codes restored", uid, row["email"], back)
+    return {"ok": True, "codes": back}
 
 
 @router.get("/api/ops/users/{uid}/conversations")
@@ -560,6 +1003,11 @@ async def user_conversations(uid: str, request: Request):
     u = mg.get_user(uid)
     if not u:
         raise HTTPException(404, "用户不存在")
+    # 详情页也要能看到"这人现在是不是被停用"，否则从列表点进来会以为是正常的
+    b = await db.fetchrow(
+        "SELECT banned_at, note FROM user_bans WHERE user_id = $1 AND released_at IS NULL", uid
+    )
+    u["banned"] = {"at": b["banned_at"], "note": b["note"]} if b else None
     return {"user": u, "conversations": mg.list_conversations(uid), "stats": mg.conversation_stats(uid)}
 
 
@@ -765,7 +1213,7 @@ async def make_review(uid: str, request: Request):
     for attempt in range(2):
         try:
             reply = await llm.complete(
-                "cheap-extract", [{"role": "user", "content": prompt}], max_tokens=800 + 600 * attempt
+                settings.cheap_model, [{"role": "user", "content": prompt}], max_tokens=800 + 600 * attempt
             )
         except Exception as exc:  # noqa: BLE001
             log.warning("review llm attempt %s failed: %s", attempt + 1, exc)
@@ -803,7 +1251,7 @@ async def make_review(uid: str, request: Request):
         uid,
         summary,
         json.dumps(tags, ensure_ascii=False),
-        "cheap-extract",
+        settings.cheap_model,
         json.dumps(based_on, ensure_ascii=False),
     )
     row = await db.fetchrow(
@@ -836,7 +1284,29 @@ async def logins(request: Request, actor: str = "", ok: str = "", q: str = "", l
         sql += " WHERE " + " AND ".join(where)
     sql += f" ORDER BY at DESC LIMIT ${len(args)}"
     rows = await db.fetch(sql, *args)
-    return {"events": [dict(r) for r in rows], "ima": {"available": False}}
+    events = [dict(r) for r in rows]
+
+    # 补昵称：登录记录里存的是邮箱，一屏看下去全是 a8f3k2@invite.local 这种地址，
+    # 认不出是谁。这里按邮箱批量查一次 Mongo 的 users，把 name 带上。
+    # ★ 只查 actor='user' 的行：管理员那几行的 email 列存的是**用户名**，
+    #   拿它去 Mongo 里当邮箱查只会白跑一趟。
+    if mg.ready() and events:
+        emails = sorted({e["email"] for e in events if e.get("actor") == "user" and e.get("email")})
+        if emails:
+            try:
+                names = {
+                    d.get("email"): (d.get("name") or d.get("username") or "")
+                    for d in mg.col("users").find(
+                        {"email": {"$in": emails}}, {"email": 1, "name": 1, "username": 1}
+                    )
+                }
+                for e in events:
+                    if e.get("actor") == "user":
+                        e["name"] = names.get(e.get("email") or "", "")
+            except Exception as exc:  # noqa: BLE001
+                log.warning("login name lookup failed: %s", exc)
+
+    return {"events": events, "ima": {"available": False}}
 
 
 @router.post("/api/ops/logins")

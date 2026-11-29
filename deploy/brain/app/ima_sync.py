@@ -35,6 +35,7 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 from . import db, ima, llm, mg, store
+from .config import settings
 
 log = logging.getLogger("brain.imasync")
 
@@ -763,7 +764,7 @@ async def ask(
     messages.append({"role": "user", "content": prompt})
 
     try:
-        answer = await llm.complete("cheap-extract", messages, temperature=0.2, max_tokens=1600)
+        answer = await llm.complete(settings.cheap_model, messages, temperature=0.2, max_tokens=1600)
     except Exception as exc:  # noqa: BLE001
         log.warning("ask complete failed: %s", exc)
         answer = ""

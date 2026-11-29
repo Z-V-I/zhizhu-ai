@@ -174,8 +174,12 @@ async def current_user(
     uid = payload.get("id") or payload.get("userId") or payload.get("sub")
     if not uid:
         raise HTTPException(401, "no user id in token")
-    return str(uid)
-
+    uid = str(uid)
+    # 停用的人连记忆、画像、时间线都不给看。
+    # 这一层不替代"踢会话"，而是补上 access token 未过期的那个空窗。
+    if await store.is_banned(uid):
+        raise HTTPException(403, "这个账号已被停用")
+    return uid
 
 # ------------------------------------------------------------------ 对话主链路
 
@@ -411,6 +415,16 @@ async def chat_completions(
     if not user_id and settings.debug:
         user_id = request.headers.get("x-debug-user")
 
+    # ---- 停用检查：这一条必须留在最前面 ----
+    #
+    # 为什么位置这么关键：封禁做的是"踢会话 + 废密码 + 作废邀请码"，
+    # 但**已经发出去的 access token 是自包含 JWT**，签名还有效，最长 15 分钟。
+    # 这段时间里他能把整段记忆检索、上下文拼装、上游调用全跑一遍 ——
+    # 花的还是站长的钱。
+    # 所以网关这一层按用户 ID 拦，才是"模型请求立刻失效"的那条腿。
+    if user_id and await store.is_banned(user_id):
+        raise HTTPException(403, "这个账号已被停用。如需恢复请联系站长。")
+
     # ---- 「智能体只换风格」的实现点 ----
     # 智能体记录里的 model 统一写成隐藏别名 auto（见 providers.catalog），
     # 于是所有智能体对话都带着 model=auto 进来。这里把它换成
@@ -545,6 +559,44 @@ async def chat_completions(
 
 
 # ------------------------------------------------------------------ UMF 接口
+
+# 图标名与厂商 code 不一定同名：神模式卡用的是它爹厂商的图标。
+_ICON_ALIAS = {
+    "claude-god": "claude",
+    "gpt-god": "openai",
+    "gpt": "openai",
+    "deepseek-lite": "deepseek",
+    "glm": "zhipu",
+}
+
+
+@app.get("/api/umf/model-meta")
+async def model_meta():
+    """模型卡底部那行小字：后台选定的真实模型名。
+
+    为什么单独开一个公开接口，而不是写进 librechat.yaml：
+      yaml 里的 `model` 是**厂商代号**（deepseek / gpt / …），真实型号
+      （deepseek-v4-pro、gpt-4.1-nano）只存在 brain 的 providers 表里，
+      站长在后台改一次型号，前端就该跟着变，不该重新发前端产物。
+
+    公开是安全的：这里只有"哪张卡跑哪个型号"，没有任何密钥。
+    前端拿不到就只是不显示那行字，不影响选择和使用。
+    """
+    data = []
+    for r in await providers.all_rows():
+        if not r.get("enabled") or not r.get("model_id"):
+            continue
+        code = r["code"]
+        data.append(
+            {
+                "code": code,
+                "label": r["label"],
+                "model": r["model_id"],
+                "icon": "/umf-ui/icons/%s.svg" % _ICON_ALIAS.get(code, code),
+            }
+        )
+    return {"models": data}
+
 
 @app.get("/api/umf/session")
 async def session_state(request: Request):
