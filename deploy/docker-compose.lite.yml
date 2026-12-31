@@ -96,6 +96,9 @@ services:
     environment:
       DATABASE_URL: postgresql://umf:${POSTGRES_PASSWORD}@postgres:5432/umf
       JWT_SECRET: ${JWT_SECRET}
+      # 和 api 同一个刷新密钥：用户选"登录态维持多久"时 brain 要重签 refreshToken，
+      # 签名对不上 LibreChat 会直接 403。缺了它登录态时长选择器会报"登录态已失效"。
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET}
       # 管理面板口令。/admin 和 /api/admin/* 都靠它，没配就是彻底关掉
       ADMIN_TOKEN: ${ADMIN_TOKEN:-}
       # 运营后台：首次启动用这两个变量建 owner，之后在 /console 里改密码
@@ -153,6 +156,8 @@ services:
       UMF_UMAMI_ID: ${UMF_UMAMI_ID:-}
     volumes:
       - ./brain/models.json:/app/models.json:ro
+      # 统计页的价格从模型卡描述里解析（¥输入/输出），和模型卡永远同源
+      - ./librechat/librechat.yaml:/app/librechat.yaml:ro
       - brain_data:/app/data
       # 与 api 共享**同一个**图片卷（librechat_images，api 那边已经在用）。
       # ★ 不能新建一个卷：同一路径挂两个不同的卷，只有一个生效，

@@ -408,6 +408,31 @@
     .only-mobile { display: inline-flex !important; }
   }
   .only-mobile { display: none; }
+
+  /* ---- 2026-12 新增：弹窗 / 多选 / 图表 ---- */
+  .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+  .pop-mask {
+    position: fixed; inset: 0; z-index: 80; display: flex; align-items: center; justify-content: center;
+    background: oklch(0 0 0 / 45%); padding: 16px;
+  }
+  .pop {
+    width: min(560px, 100%); max-height: 88vh; overflow: auto; background: var(--card);
+    color: var(--card-foreground); border: 1px solid var(--border);
+    border-radius: var(--radius-xl); padding: 20px; box-shadow: 0 20px 60px oklch(0 0 0 / 35%);
+  }
+  .pop h3 { margin: 0 0 6px; font-size: 16px; font-weight: 600; }
+  .pop .hint { margin: 0 0 14px; }
+  .pop textarea { width: 100%; min-height: 120px; resize: vertical; box-sizing: border-box; }
+  .pop-foot { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; }
+  .sel-box { width: 16px; height: 16px; accent-color: var(--primary); cursor: pointer; }
+  .chart { width: 100%; height: 300px; }
+  .chart-sm { width: 100%; height: 250px; }
+  .legend-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; }
+  .stat-sub { font-size: 12px; color: var(--muted-foreground); margin-top: 4px; }
+  .ttl-row { display: flex; flex-wrap: wrap; gap: 8px; }
+  .ttl-row .btn.on { border-color: var(--primary); color: var(--primary); background: color-mix(in oklch, var(--primary) 12%, transparent); }
+  @media (max-width: 900px) { .grid-2, .grid-3 { grid-template-columns: 1fr; } }
 </style>
 <!--UMAMI-->
 </head>
@@ -473,6 +498,11 @@
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2" /></svg>
           登录记录
         </button>
+        <!-- 图标来自 iconfont 合集 cid=55031（「询价列表」，四宫格看板形），按合集协议引用 -->
+        <button class="nav-item" data-view="stats">
+          <svg width="16" height="16" viewBox="0 0 1024 1024" fill="currentColor" aria-hidden="true"><path d="M320 128c35.346 0 64 28.654 64 64v192c0 35.346-28.654 64-64 64H128l-0.827-0.005C92.208 447.552 64 419.07 64 384V192c0-35.346 28.654-64 64-64h192zM128 384h192V192H128v192zM320 576c35.346 0 64 28.654 64 64v192c0 35.346-28.654 64-64 64H128l-0.827-0.005C92.208 895.552 64 867.07 64 832V640c0-35.346 28.654-64 64-64h192zM128 832h192V640H128v192zM928 160c17.673 0 32 14.327 32 32 0 17.673-14.327 32-32 32H512c-17.673 0-32-14.327-32-32 0-17.673 14.327-32 32-32h416zM928 373c17.673 0 32 14.327 32 32 0 17.673-14.327 32-32 32H512c-17.673 0-32-14.327-32-32 0-17.673 14.327-32 32-32h416zM928 799c17.673 0 32 14.327 32 32 0 17.673-14.327 32-32 32H512c-17.673 0-32-14.327-32-32 0-17.673 14.327-32 32-32h416zM928 586c17.673 0 32 14.327 32 32 0 17.673-14.327 32-32 32H512c-17.673 0-32-14.327-32-32 0-17.673 14.327-32 32-32h416z" /></svg>
+          数据统计
+        </button>
 
         <div class="nav-group">配置</div>
         <button class="nav-item" data-view="models">
@@ -518,6 +548,8 @@
 </div>
 <div class="toast" id="toast"></div>
 
+<!-- 开源图表库 Apache ECharts（本地文件，不走 CDN），数据统计板块用 -->
+<script src="/umf-ui/vendor/echarts.min.js"></script>
 <script>
 (function () {
   'use strict';
@@ -683,7 +715,7 @@
   });
   function route() {
     var v = (location.hash || '').replace(/^#\//, '') || 'dashboard';
-    if (['dashboard', 'users', 'invites', 'logins', 'models', 'ai', 'account'].indexOf(v) < 0) v = 'dashboard';
+    if (['dashboard', 'users', 'invites', 'logins', 'stats', 'models', 'ai', 'account'].indexOf(v) < 0) v = 'dashboard';
     state.view = v;
     $$('.nav-item').forEach(function (b) { b.classList.toggle('on', b.dataset.view === v); });
     render();
@@ -695,6 +727,7 @@
     users: ['用户管理', '查看每个用户的对话与画像'],
     invites: ['邀请码', '一人一码，注册时必须对上昵称'],
     logins: ['登录记录', '用户与管理员的登录审计'],
+    stats: ['数据统计', 'token 用量、使用时间热力图、等比价格与模型分布'],
     models: ['模型切换', '决定每个厂商实际使用哪个模型'],
     ai: ['AI 管理', '把站内数据同步进 IMA 知识库，再向它提问'],
     account: ['账号与密码', '修改后台登录凭据']
@@ -705,7 +738,7 @@
     var t = TITLES[state.view] || TITLES.dashboard;
     $('#page-title').textContent = t[0];
     $('#page-desc').textContent = t[1];
-    var fn = { dashboard: viewDashboard, users: viewUsers, invites: viewInvites, logins: viewLogins, models: viewModels, ai: viewAI, account: viewAccount }[state.view];
+    var fn = { dashboard: viewDashboard, users: viewUsers, invites: viewInvites, logins: viewLogins, stats: viewStats, models: viewModels, ai: viewAI, account: viewAccount }[state.view];
     $('#page').innerHTML = '<div class="empty">加载中…</div>';
     fn().catch(function (e) {
       if (e.message !== 'unauthorized') $('#page').innerHTML = '<div class="card"><div class="empty">' + esc(e.message) + '</div></div>';
@@ -757,19 +790,33 @@
       }
       var rows = state.users.map(function (u) {
         var banned = !!u.banned;
+        var chg = u.changes || [];
+        var lastChg = chg[0];
+        var chgHtml = lastChg
+          ? '<span class="badge outline">' + (lastChg.kind === 'password' ? '改密码' : '改昵称') + '</span>' +
+            '<div class="hint" style="margin:0">' + esc(ago(lastChg.at)) + '</div>'
+          : '<span class="hint">—</span>';
+        var nm = u.name || u.username || '';
+        var orig = u.orig_name || '';
         return '<tr>' +
+          '<td><input type="checkbox" class="sel-box" data-sel="' + esc(u.id) + '" data-sel-name="' + esc(nm || u.email) + '" /></td>' +
           '<td>' + (u.role === 'ADMIN' ? '<span class="badge warn">管理员</span>' : '<span class="badge outline">用户</span>') + '</td>' +
-          '<td><div style="font-weight:500' + (banned ? ';opacity:.55' : '') + '">' + esc(u.name || u.username || '—') + '</div>' +
+          '<td><div style="font-weight:500' + (banned ? ';opacity:.55' : '') + '">' + esc(nm || '—') +
+              ' <span class="hint" style="font-weight:400">当前</span></div>' +
+            '<div class="hint" style="margin:0">原始：' + esc(orig || nm || '—') + '</div>' +
             '<div class="hint" style="margin:0">' + esc(u.email) + '</div></td>' +
           '<td>' + (banned ? '<span class="badge bad">已停用</span>' : '<span class="badge ok">正常</span>') + '</td>' +
+          '<td>' + chgHtml + '</td>' +
           '<td>' + (u.memories || 0) + '</td>' +
           '<td>' + (u.last_login ? esc(ago(u.last_login.at)) : '<span class="hint">从未</span>') + '</td>' +
           '<td>' + esc(when(u.created_at)) + '</td>' +
           '<td style="white-space:nowrap">' +
             '<button class="btn outline sm" data-uid="' + esc(u.id) + '">查看</button> ' +
+            '<button class="btn outline sm" data-imp="' + esc(u.id) + '" data-name="' + esc(nm || u.email) + '">进入账户</button> ' +
+            '<button class="btn ghost sm" data-msg-one="' + esc(u.id) + '" data-name="' + esc(nm || u.email) + '">留言</button> ' +
             (banned
-              ? '<button class="btn ghost sm" data-unban="' + esc(u.id) + '" data-name="' + esc(u.name || u.email) + '">恢复</button>'
-              : '<button class="btn ghost sm" data-ban="' + esc(u.id) + '" data-name="' + esc(u.name || u.email) + '">停用</button>') +
+              ? '<button class="btn ghost sm" data-unban="' + esc(u.id) + '" data-name="' + esc(nm || u.email) + '">恢复</button>'
+              : '<button class="btn ghost sm" data-ban="' + esc(u.id) + '" data-name="' + esc(nm || u.email) + '">停用</button>') +
           '</td>' +
         '</tr>';
       }).join('');
@@ -778,9 +825,10 @@
         '<div class="card">' +
           '<div class="card-h"><div><div class="card-t">全部用户</div><div class="card-d">「停用」不会删除任何内容：对话、记忆、画像全部保留，只是这个人进不来。可随时恢复。</div></div>' +
           '<div class="spacer"></div>' +
-          '<input class="input" id="uq" placeholder="搜索邮箱 / 昵称" style="max-width:220px" />' +
+          '<button class="btn outline sm" id="msg-bulk" disabled>留言 <span id="msg-selected">0</span></button>' +
+          '<input class="input" id="uq" placeholder="搜索邮箱 / 昵称" style="max-width:200px" />' +
           '</div>' +
-          (rows ? '<table class="tb"><thead><tr><th>角色</th><th>用户</th><th>状态</th><th>记忆</th><th>最近登录</th><th>注册</th><th></th></tr></thead><tbody>' + rows + '</tbody></table>'
+          (rows ? '<table class="tb"><thead><tr><th><input type="checkbox" class="sel-box" id="sel-all" title="全选" /></th><th>角色</th><th>用户（当前 / 原始昵称）</th><th>状态</th><th>变更</th><th>记忆</th><th>最近登录</th><th>注册</th><th></th></tr></thead><tbody>' + rows + '</tbody></table>'
                 : '<div class="empty">还没有用户</div>') +
         '</div>';
 
@@ -793,10 +841,131 @@
           render();
         });
       });
+      function selIds() {
+        return $$('[data-sel]:checked').map(function (c) { return c.dataset.sel; });
+      }
+      function syncSel() {
+        var n = selIds().length;
+        var b = $('#msg-bulk');
+        if (b) { b.disabled = !n; $('#msg-selected').textContent = n; }
+        var all = $('#sel-all');
+        if (all) {
+          var boxes = $$('[data-sel]');
+          all.checked = boxes.length > 0 && n === boxes.length;
+        }
+      }
+      $$('[data-sel]').forEach(function (c) { c.addEventListener('change', syncSel); });
+      var selAll = $('#sel-all');
+      if (selAll) selAll.addEventListener('change', function () {
+        $$('[data-sel]').forEach(function (c) { c.checked = selAll.checked; });
+        syncSel();
+      });
+      $('#msg-bulk').addEventListener('click', function () {
+        var ids = selIds();
+        if (!ids.length) return toast('先勾选要留言的人');
+        openMsgDialog(ids);
+      });
+      $$('[data-msg-one]').forEach(function (b) {
+        b.addEventListener('click', function () { openMsgDialog([b.dataset.msgOne]); });
+      });
+      $$('[data-imp]').forEach(function (b) {
+        b.addEventListener('click', function () { openImpersonate(b.dataset.imp, b.dataset.name || ''); });
+      });
       $$('[data-uid]').forEach(function (b) {
         b.addEventListener('click', function () { openUser(b.dataset.uid); });
       });
       bindUserActions();
+    });
+  }
+
+  /* ---------------- 留言弹窗 ---------------- */
+  function openMsgDialog(ids) {
+    var names = state.users.filter(function (u) { return ids.indexOf(u.id) >= 0; })
+      .map(function (u) { return u.name || u.email; });
+    var mask = document.createElement('div');
+    mask.className = 'pop-mask';
+    mask.innerHTML =
+      '<div class="pop">' +
+        '<h3>给 ' + ids.length + ' 位用户留言</h3>' +
+        '<div class="hint">对方下次进站会弹一次窗展示这段内容：' + esc(names.slice(0, 6).join('、')) + (names.length > 6 ? ' 等' : '') + '</div>' +
+        '<textarea class="input" id="msg-body" placeholder="写点什么…（最多 2000 字）" maxlength="2000"></textarea>' +
+        '<div class="pop-foot">' +
+          '<button class="btn ghost" id="msg-cancel">取消</button>' +
+          '<button class="btn" id="msg-ok">发送留言</button>' +
+        '</div>' +
+      '</div>';
+    document.body.appendChild(mask);
+    function close() { if (mask.parentNode) mask.parentNode.removeChild(mask); }
+    mask.addEventListener('click', function (e) { if (e.target === mask) close(); });
+    mask.querySelector('#msg-cancel').addEventListener('click', close);
+    mask.querySelector('#msg-body').focus();
+    mask.querySelector('#msg-ok').addEventListener('click', function () {
+      var body = mask.querySelector('#msg-body').value.trim();
+      if (!body) return toast('留言内容不能为空');
+      this.disabled = true;
+      api('/api/ops/messages', { method: 'POST', body: { user_ids: ids, body: body } })
+        .then(function (r) { close(); toast('已留言给 ' + (r.sent || 0) + ' 人'); })
+        .catch(function (e) { this.disabled = false; toast(e.message); });
+    });
+  }
+
+  /* ---------------- 进入用户账户（只读） ---------------- */
+  function openImpersonate(uid, name) {
+    var mask = document.createElement('div');
+    mask.className = 'pop-mask';
+    mask.innerHTML =
+      '<div class="pop">' +
+        '<h3>进入「' + esc(name || '该用户') + '」的账户</h3>' +
+        '<div class="hint">这是一个<b>只读</b>通道：进去后只能查看，不能发消息、归档、改头像/昵称/密码、撤回对话。' +
+          '你的后台登录会保留，退出只读模式即可回到后台。</div>' +
+        '<div class="label">这次登录态维持多久</div>' +
+        '<div class="ttl-row" id="imp-ttl">' +
+          '<button class="btn outline sm on" data-ttl="1h">1 小时</button>' +
+          '<button class="btn outline sm" data-ttl="1d">1 天</button>' +
+          '<button class="btn outline sm" data-ttl="7d">7 天</button>' +
+          '<button class="btn outline sm" data-ttl="1m">1 个月</button>' +
+          '<button class="btn outline sm" data-ttl="forever">永久</button>' +
+        '</div>' +
+        '<div class="pop-foot">' +
+          '<button class="btn ghost" id="imp-cancel">取消</button>' +
+          '<button class="btn" id="imp-ok">进入（只读）</button>' +
+        '</div>' +
+      '</div>';
+    document.body.appendChild(mask);
+    var ttl = '1h';
+    function close() { if (mask.parentNode) mask.parentNode.removeChild(mask); }
+    mask.addEventListener('click', function (e) { if (e.target === mask) close(); });
+    mask.querySelector('#imp-cancel').addEventListener('click', close);
+    mask.querySelectorAll('#imp-ttl button').forEach(function (b) {
+      b.addEventListener('click', function () {
+        ttl = b.dataset.ttl;
+        mask.querySelectorAll('#imp-ttl button').forEach(function (x) { x.classList.remove('on'); });
+        b.classList.add('on');
+      });
+    });
+    mask.querySelector('#imp-ok').addEventListener('click', function () {
+      this.disabled = true;
+      this.textContent = '进入中…';
+      fetch('/api/ops/users/' + uid + '/impersonate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-ops-token': token() },
+        body: JSON.stringify({ ttl: ttl })
+      }).then(function (r) {
+        return r.json().then(function (d) { if (!r.ok) throw new Error(d.detail || ('HTTP ' + r.status)); return d; });
+      }).then(function (d) {
+        close();
+        toast('已进入只读模式（' + (d.ttl_label || '') + '），正在打开主站…');
+        /* 先试新标签页；被弹窗拦截（异步回调里 window.open 经常被拦）就当前页跳过去。
+         * 后台的登录态存在 sessionStorage 里，同标签跳转再退回来仍然在。 */
+        var w = null;
+        try { w = window.open('/c/new', '_blank'); } catch (e) { w = null; }
+        if (!w) location.href = '/c/new';
+        else { try { w.opener = null; } catch (e2) { /* ignore */ } }
+      }).catch(function (e) {
+        this.disabled = false;
+        this.textContent = '进入（只读）';
+        toast('进入失败：' + e.message);
+      }.bind(this));
     });
   }
 
@@ -874,6 +1043,7 @@
             '<div class="spacer"></div>' +
             (u.banned ? '<span class="badge bad">已停用</span>' : '') +
             '<span class="badge outline">注册 ' + esc(when(u.created_at)) + '</span>' +
+            '<button class="btn outline sm" data-imp="' + esc(u.id) + '" data-name="' + esc(u.name || u.email) + '">进入账户</button>' +
             (u.banned
               ? '<button class="btn ghost sm" data-unban="' + esc(u.id) + '" data-name="' + esc(u.name || u.email) + '">恢复</button>'
               : '<button class="btn ghost sm" data-ban="' + esc(u.id) + '" data-name="' + esc(u.name || u.email) + '">停用</button>') +
@@ -898,6 +1068,9 @@
         '</div>';
 
       $('#back-users').addEventListener('click', function () { location.hash = '#/users'; render(); });
+      $$('[data-imp]').forEach(function (b) {
+        b.addEventListener('click', function () { openImpersonate(b.dataset.imp, b.dataset.name || ''); });
+      });
       bindUserActions();          // 详情页头部也有停用/恢复
       $$('[data-cid]').forEach(function (b) {
         b.addEventListener('click', function () { openConvo(uid, b.dataset.cid); });
@@ -1700,12 +1873,16 @@
         var orphan = !!i.used_at && i.alive === false;
         var st = i.revoked ? '<span class="badge bad">已作废</span>'
                : orphan ? '<span class="badge warn">账号已删除</span>'
-               : i.used_at ? '<span class="badge ok">已注册</span>'
+               : i.used_at ? '<span class="badge ok">已注册</span>' + (i.expired ? ' <span class="badge outline" title="已注册的码就是登录码，不再受有效期限制">长期</span>' : '')
+               : i.expired ? '<span class="badge warn">已过期</span>'
                : '<span class="badge ok">可用</span>';
         var canDelete = !i.used_at || orphan;
+        var nk = i.nickname_now || i.nickname || '';
+        var orig = i.nickname || '';
         return '<tr>' +
           '<td class="mono-cell" style="font-weight:600">' + esc(i.code) + '</td>' +
-          '<td>' + esc(i.nickname) + '</td>' +
+          '<td><div style="font-weight:500">' + esc(nk) + ' <span class="hint" style="font-weight:400">当前</span></div>' +
+            '<div class="hint" style="margin:0">原始：' + esc(orig || '—') + '</div></td>' +
           '<td>' + st + '</td>' +
           '<td class="hint">' + (i.used_at ? esc(when(i.used_at)) + '<br>' + esc(i.used_email || '') : (i.expires_at ? '至 ' + esc(when(i.expires_at)) : '长期')) + '</td>' +
           '<td>' + esc(when(i.created_at)) + '</td>' +
@@ -1738,7 +1915,7 @@
         '</div>' +
         '<div class="card">' +
           '<div class="card-t" style="margin-bottom:10px">全部邀请码</div>' +
-          (rows ? '<table class="tb"><thead><tr><th>邀请码</th><th>昵称</th><th>状态</th><th>使用 / 有效期</th><th>创建</th><th></th></tr></thead><tbody>' + rows + '</tbody></table>'
+          (rows ? '<table class="tb"><thead><tr><th>邀请码</th><th>昵称（当前 / 原始）</th><th>状态</th><th>使用 / 有效期</th><th>创建</th><th></th></tr></thead><tbody>' + rows + '</tbody></table>'
                 : '<div class="empty">还没有邀请码</div>') +
         '</div>';
 
@@ -2192,6 +2369,183 @@
     });
     return Promise.resolve();
   }
+
+  // ---------------- 数据统计（token 用量 / 热力图 / 等比价格 / 模型分布 / 对话数） ----------------
+  //
+  // 图表用 Apache ECharts（开源，本地静态文件 /umf-ui/vendor/echarts.min.js，不走 CDN）。
+  // 颜色全部取当前主题的 CSS 变量，切明暗时销毁重画，保证和后台其它页面是同一套皮肤。
+  var statCharts = [];
+  function cssVar(n) {
+    return getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+  }
+  function disposeCharts() {
+    statCharts.forEach(function (c) { try { c.dispose(); } catch (e) {} });
+    statCharts = [];
+  }
+  function chartTheme() {
+    return {
+      fg: cssVar('--foreground'),
+      muted: cssVar('--muted-foreground'),
+      border: cssVar('--border'),
+      card: cssVar('--card'),
+      primary: cssVar('--primary'),
+      palette: ['#2f9e74', '#3b82f6', '#f59e0b', '#ef4444', '#8b5cf6', '#10b981', '#ec4899', '#14b8a6', '#eab308', '#6366f1', '#f97316', '#84cc16']
+    };
+  }
+  function mkChart(el, opt) {
+    if (!el || !window.echarts) return null;
+    var c = window.echarts.init(el);
+    c.setOption(opt);
+    statCharts.push(c);
+    return c;
+  }
+  function fmtTok(n) {
+    n = Number(n || 0);
+    if (n >= 1e9) return (n / 1e9).toFixed(2) + 'B';
+    if (n >= 1e6) return (n / 1e6).toFixed(2) + 'M';
+    if (n >= 1e3) return (n / 1e3).toFixed(1) + 'K';
+    return String(n);
+  }
+  function viewStats() {
+    return api('/api/ops/stats' + (state.statsUid ? '?uid=' + encodeURIComponent(state.statsUid) : '')).then(function (d) {
+      if (d.ok === false) {
+        $('#page').innerHTML = '<div class="card"><div class="empty">' + esc(d.hint || '统计暂不可用') + '</div></div>';
+        return;
+      }
+      var opts = d.users || [];
+      var sel = '<select class="select" id="stat-uid" style="max-width:200px">' +
+        '<option value="">全体用户</option>' +
+        opts.map(function (u) {
+          return '<option value="' + esc(u.id) + '"' + (state.statsUid === u.id ? ' selected' : '') + '>' + esc(u.name || u.email) + '</option>';
+        }).join('') + '</select>';
+
+      var modelRows = (d.models || []).map(function (m) {
+        return '<tr><td><span class="legend-dot" style="background:' + (m.icon ? 'currentColor' : 'currentColor') + '"></span>' +
+          (m.icon ? '<img src="/umf-ui/icons/' + esc(m.icon) + '.svg" width="16" height="16" style="vertical-align:-3px;margin-right:6px" onerror="this.style.display=\'none\'" />' : '') +
+          esc(m.label || m.model) + ' <span class="hint">' + esc(m.model) + '</span></td>' +
+          '<td>' + (m.messages || 0) + '</td>' +
+          '<td>' + fmtTok(m.tokens) + '</td>' +
+          '<td>¥' + (m.price_in || 0) + ' / ¥' + (m.price_out || 0) + '</td>' +
+          '<td>¥' + Number(m.cost || 0).toFixed(2) + '</td></tr>';
+      }).join('');
+
+      $('#page').innerHTML =
+        '<div class="card">' +
+          '<div class="card-h"><div><div class="card-t">用量总览</div>' +
+            '<div class="card-d">数据来自站内对话记录；「等比价格」= 按各模型实际 token 用量折算成钱（不是套餐价）</div></div>' +
+            '<div class="spacer"></div>' + sel +
+          '</div>' +
+          '<div class="grid-4">' +
+            statCard('对话数', d.conversations || 0) +
+            statCard('消息数', (d.assistant_messages || 0) + (d.user_messages || 0)) +
+            statCard('Token 用量', fmtTok(d.tokens)) +
+            statCard('等比价格', '¥' + Number(d.cost || 0).toFixed(2)) +
+          '</div>' +
+        '</div>' +
+        '<div class="grid-2" style="margin-top:14px">' +
+          '<div class="card"><div class="card-t">每日 usage 热力图</div><div class="card-d">按自然日统计（北京时间），颜色越深用得越多</div><div id="ch-cal" class="chart"></div></div>' +
+          '<div class="card"><div class="card-t">使用时间热力图</div><div class="card-d">哪天的哪个时段最常用（横轴 0–23 时）</div><div id="ch-hour" class="chart"></div></div>' +
+        '</div>' +
+        '<div class="grid-2" style="margin-top:14px">' +
+          '<div class="card"><div class="card-t">Token 用量的模型分布</div><div class="card-d">按 token 占比</div><div id="ch-pie" class="chart"></div></div>' +
+          '<div class="card"><div class="card-t">模型用量与单价</div><div class="card-d">单价单位：元 / 百万 token</div>' +
+            (modelRows ? '<table class="tb"><thead><tr><th>模型</th><th>消息</th><th>Tokens</th><th>输入 / 输出</th><th>折算</th></tr></thead><tbody>' + modelRows + '</tbody></table>'
+                       : '<div class="empty">还没有用量记录</div>') +
+          '</div>' +
+        '</div>';
+
+      $('#stat-uid').addEventListener('change', function () {
+        state.statsUid = this.value || '';
+        render();
+      });
+      state.statsCache = d;
+      try { drawStatCharts(d); } catch (e) { /* 图表失败不影响页面 */ }
+    });
+  }
+
+  function drawStatCharts(d) {
+    disposeCharts();
+    if (!window.echarts) return;
+    var t = chartTheme();
+
+    // ① 日历热力图
+    var days = d.by_day || [];
+    var map = {};
+    var maxV = 1;
+    days.forEach(function (x) { map[x.date] = x; maxV = Math.max(maxV, x.messages || 0); });
+    var calData = days.map(function (x) { return [x.date, x.messages || 0, x.tokens || 0]; });
+    var end = new Date();
+    var start = new Date(end.getTime() - 364 * 86400000);
+    function iso(dt) { var p = function (n) { return String(n).padStart(2, '0'); }; return dt.getFullYear() + '-' + p(dt.getMonth() + 1) + '-' + p(dt.getDate()); }
+    mkChart($('#ch-cal'), {
+      tooltip: { formatter: function (p) { return p.value[0] + '<br>' + p.value[1] + ' 条消息 · ' + fmtTok(p.value[2]) + ' tokens'; } },
+      visualMap: {
+        min: 0, max: maxV, orient: 'horizontal', left: 'center', bottom: 0, calculable: false,
+        inRange: { color: ['color-mix(in oklch, ' + t.primary + ' 12%, transparent)', t.primary] },
+        textStyle: { color: t.muted, fontSize: 11 }
+      },
+      calendar: {
+        range: [iso(start), iso(end)], cellSize: ['auto', 13], left: 34, right: 18, top: 34, bottom: 44,
+        splitLine: { show: false },
+        itemStyle: { color: 'transparent', borderColor: t.border, borderWidth: 1 },
+        dayLabel: { color: t.muted, fontSize: 10, firstDay: 1, nameMap: ['日', '一', '二', '三', '四', '五', '六'] },
+        monthLabel: { color: t.muted, fontSize: 10 },
+        yearLabel: { show: false }
+      },
+      series: [{ type: 'heatmap', coordinateSystem: 'calendar', data: calData }]
+    });
+
+    // ② 7×24 时间热力图
+    var mat = (d.by_hour && d.by_hour.messages) || [];
+    var hData = [];
+    var hMax = 1;
+    for (var r = 0; r < 7; r++) {
+      for (var h = 0; h < 24; h++) {
+        var v = (mat[r] && mat[r][h]) || 0;
+        hData.push([h, r, v]);
+        if (v > hMax) hMax = v;
+      }
+    }
+    mkChart($('#ch-hour'), {
+      tooltip: { formatter: function (p) { return ['周一', '周二', '周三', '周四', '周五', '周六', '周日'][p.value[1]] + ' ' + p.value[0] + ' 点<br>' + p.value[2] + ' 条消息'; } },
+      grid: { left: 44, right: 16, top: 12, bottom: 46 },
+      xAxis: {
+        type: 'category', data: Array.apply(null, Array(24)).map(function (_, i) { return i; }),
+        splitArea: { show: true }, axisLabel: { color: t.muted, fontSize: 10 }, axisLine: { lineStyle: { color: t.border } }
+      },
+      yAxis: {
+        type: 'category', data: ['周一', '周二', '周三', '周四', '周五', '周六', '周日'],
+        splitArea: { show: true }, axisLabel: { color: t.muted, fontSize: 11 }, axisLine: { lineStyle: { color: t.border } }
+      },
+      visualMap: {
+        min: 0, max: hMax, orient: 'horizontal', left: 'center', bottom: 0, calculable: false,
+        inRange: { color: ['color-mix(in oklch, ' + t.primary + ' 10%, transparent)', t.primary] },
+        textStyle: { color: t.muted, fontSize: 11 }
+      },
+      series: [{ type: 'heatmap', data: hData }]
+    });
+
+    // ③ 模型分布饼图
+    var models = (d.models || []).filter(function (m) { return (m.tokens || 0) > 0; });
+    mkChart($('#ch-pie'), {
+      tooltip: { formatter: function (p) { return p.name + '<br>' + fmtTok(p.value) + ' tokens（' + p.percent + '%）'; } },
+      legend: { bottom: 0, textStyle: { color: t.muted, fontSize: 11 }, type: 'scroll' },
+      color: t.palette,
+      series: [{
+        type: 'pie', radius: ['42%', '68%'], center: ['50%', '44%'],
+        itemStyle: { borderColor: t.card, borderWidth: 2 },
+        label: { color: t.fg, fontSize: 11, formatter: '{b}\n{d}%' },
+        data: models.map(function (m) { return { name: m.label || m.model, value: m.tokens }; })
+      }]
+    });
+  }
+  // 切明暗后重画图表（颜色取的是 CSS 变量，不重画就会停留在旧主题）
+  $('#theme').addEventListener('click', function () {
+    if (state.view === 'stats') setTimeout(function () {
+      var d = state.statsCache;
+      if (d) drawStatCharts(d);
+    }, 30);
+  });
 
   // ---------------- 启动 ----------------
   function boot() {

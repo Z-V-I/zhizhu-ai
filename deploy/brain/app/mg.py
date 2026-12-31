@@ -457,3 +457,239 @@ def recent_user_texts(user_id: str, limit: int = 120) -> list[str]:
         if t:
             texts.append(t[:600])
     return texts
+
+
+# ------------------------------------------------------------------ 2026-12 新增
+#
+# 说明：模块开头写着"只读"，指的是**不参与聊天数据（对话/消息）的写入**。
+# 下面这几个方法会写 users.name / sessions，但只服务于两件事：
+#   · 用户自己改昵称 / 改登录码
+#   · 用户自己选登录态时长（改 sessions.expiration）
+# 和 set_password / kick_sessions 一样，属于账号管理，不是聊天写入。
+
+
+def set_name(user_id: str, name: str) -> bool:
+    """改显示昵称。LibreChat 的会话标题、模型回显都读 users.name。"""
+    if not ready():
+        return False
+    try:
+        import bson
+
+        r = col("users").update_one({"_id": bson.ObjectId(user_id)}, {"$set": {"name": name}})
+        return r.matched_count > 0
+    except Exception as exc:  # noqa: BLE001
+        log.warning("set_name failed for %s: %s", user_id, exc)
+        return False
+
+
+def find_user_by_email(email: str) -> Optional[dict[str, Any]]:
+    if not ready():
+        return None
+    try:
+        u = col("users").find_one({"email": (email or "").strip()}, {"_id": 1, "email": 1, "name": 1})
+        if not u:
+            return None
+        return {"id": str(u["_id"]), "email": u.get("email") or "", "name": u.get("name") or ""}
+    except Exception as exc:  # noqa: BLE001
+        log.warning("find_user_by_email failed: %s", exc)
+        return None
+
+
+def _hash_token(token: str) -> str:
+    import hashlib
+
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def session_info(refresh_token: str) -> Optional[dict[str, Any]]:
+    """拿浏览器里的 refreshToken 原文查出 Mongo sessions 那一行。"""
+    raw = (refresh_token or "").strip()
+    if not raw or not ready():
+        return None
+    try:
+        doc = col("sessions").find_one({"refreshTokenHash": _hash_token(raw)})
+        if not doc:
+            return None
+        return {
+            "session_id": str(doc["_id"]),
+            "user_id": str(doc.get("user") or (doc.get("session") or {}).get("userId") or ""),
+            "expiration": doc.get("expiration"),
+        }
+    except Exception as exc:  # noqa: BLE001
+        log.warning("session_info failed: %s", exc)
+        return None
+
+
+def session_by_id(session_id: str) -> Optional[dict[str, Any]]:
+    if not ready():
+        return None
+    try:
+        import bson
+
+        doc = col("sessions").find_one({"_id": bson.ObjectId(session_id)})
+        if not doc:
+            return None
+        return {
+            "session_id": str(doc["_id"]),
+            "user_id": str(doc.get("user") or (doc.get("session") or {}).get("userId") or ""),
+            "expiration": doc.get("expiration"),
+        }
+    except Exception as exc:  # noqa: BLE001
+        log.warning("session_by_id failed: %s", exc)
+        return None
+
+
+def set_session_expiration(session_id: str, expires_at) -> bool:
+    """改某个登录会话的到期时间（登录态时长选择器用）。"""
+    if not ready():
+        return False
+    try:
+        import bson
+
+        r = col("sessions").update_one(
+            {"_id": bson.ObjectId(session_id)}, {"$set": {"expiration": expires_at}}
+        )
+        return r.matched_count > 0
+    except Exception as exc:  # noqa: BLE001
+        log.warning("set_session_expiration failed: %s", exc)
+        return False
+
+
+def create_session(session_id: str, user_id: str, refresh_token: str, expires_at) -> bool:
+    """给某个用户直接建一条登录会话（只读代登用）。
+
+    和 LibreChat 自己登录后写入 sessions 的文档保持同一形状：
+      {_id, user, refreshTokenHash(sha256 hex), expiration, __v}
+    这样 /api/auth/refresh 用 refreshToken cookie 就能正常换到 access token，
+    不需要动用户的密码（之前"临时改密码再登录"的路子要 bcrypt，且失败风险大）。
+    """
+    if not ready():
+        return False
+    try:
+        import bson
+
+        col("sessions").insert_one(
+            {
+                "_id": bson.ObjectId(session_id),
+                "user": bson.ObjectId(user_id),
+                "refreshTokenHash": _hash_token(refresh_token),
+                "expiration": expires_at,
+                "__v": 0,
+            }
+        )
+        return True
+    except Exception as exc:  # noqa: BLE001
+        log.warning("create_session failed: %s", exc)
+        return False
+
+
+def delete_session(session_id: str) -> bool:
+    if not ready():
+        return False
+    try:
+        import bson
+
+        r = col("sessions").delete_one({"_id": bson.ObjectId(session_id)})
+        return bool(r.deleted_count)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("delete_session failed: %s", exc)
+        return False
+
+
+def set_session_hash(session_id: str, refresh_token: str) -> bool:
+    """换了 refreshToken 之后同步 sessions.refreshTokenHash（sha256 hex，与 LibreChat 同口径）。"""
+    if not ready():
+        return False
+    try:
+        import bson
+
+        r = col("sessions").update_one(
+            {"_id": bson.ObjectId(session_id)},
+            {"$set": {"refreshTokenHash": _hash_token(refresh_token)}},
+        )
+        return r.matched_count > 0
+    except Exception as exc:  # noqa: BLE001
+        log.warning("set_session_hash failed: %s", exc)
+        return False
+
+
+VENDOR_RULES: list[tuple[str, str]] = [
+    ("deepseek", "deepseek"),
+    ("claude", "claude"),
+    ("anthropic", "claude"),
+    ("gpt", "openai"),
+    ("openai", "openai"),
+    ("chatgpt", "openai"),
+    ("gemini", "gemini"),
+    ("google", "gemini"),
+    ("grok", "grok"),
+    ("xai", "grok"),
+    ("qwen", "qwen"),
+    ("dashscope", "qwen"),
+    ("tongyi", "qwen"),
+    ("glm", "zhipu"),
+    ("zhipu", "zhipu"),
+    ("kimi", "kimi"),
+    ("moonshot", "kimi"),
+    ("hunyuan", "hunyuan"),
+    ("minimax", "minimax"),
+    ("xiaomi", "xiaomi"),
+    ("mimo", "xiaomi"),
+    ("openrouter", "openrouter"),
+]
+
+
+def vendor_of(model: str) -> str:
+    """把消息/对话里记的模型串归一成厂商图标代号（/umf-ui/icons/<code>.svg）。"""
+    m = (model or "").lower()
+    for key, code in VENDOR_RULES:
+        if key in m:
+            return code
+    return ""
+
+
+def convo_vendors(user_id: str, limit: int = 300) -> list[dict[str, Any]]:
+    """侧栏会话列表 → 每个会话"最后一次对话用的厂商"。
+
+    判定来源两处，按可信度取：
+      1. 该会话最后一条助手消息的 model（真正回答过的那次）
+      2. 都没有才退回 conversations.model
+    """
+    if not ready():
+        return []
+    convs = list(
+        col("conversations")
+        .find({"user": user_id}, {"conversationId": 1, "title": 1, "model": 1, "updatedAt": 1})
+        .sort("updatedAt", -1)
+        .limit(limit)
+    )
+    if not convs:
+        return []
+    ids = [c["conversationId"] for c in convs if c.get("conversationId")]
+    last: dict[str, str] = {}
+    try:
+        for r in col("messages").aggregate(
+            [
+                {"$match": {"conversationId": {"$in": ids}, "isCreatedByUser": {"$ne": True}}},
+                {"$sort": {"createdAt": -1}},
+                {"$group": {"_id": "$conversationId", "model": {"$first": "$model"}}},
+            ]
+        ):
+            if r.get("model"):
+                last[r["_id"]] = r["model"]
+    except Exception as exc:  # noqa: BLE001
+        log.warning("convo last model aggregate failed: %s", exc)
+    out = []
+    for c in convs:
+        cid = c.get("conversationId") or ""
+        model = last.get(cid) or c.get("model") or ""
+        out.append(
+            {
+                "id": cid,
+                "title": c.get("title") or "",
+                "vendor": vendor_of(model),
+                "model": model,
+                "updated_at": c.get("updatedAt"),
+            }
+        )
+    return out

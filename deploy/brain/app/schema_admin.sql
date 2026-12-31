@@ -143,3 +143,65 @@ CREATE TABLE IF NOT EXISTS user_bans (
     snapshot    JSONB NOT NULL DEFAULT '{}'::jsonb
 );
 CREATE INDEX IF NOT EXISTS idx_user_bans_active ON user_bans (released_at) WHERE released_at IS NULL;
+
+-- ----------------------------------------------------------------------------
+-- 2026-12 新增
+-- ----------------------------------------------------------------------------
+
+-- 用户自助变更日志（改昵称 / 改登录码）。后台用户管理里单独一栏显示。
+CREATE TABLE IF NOT EXISTS user_changes (
+    id         BIGSERIAL PRIMARY KEY,
+    user_id    TEXT NOT NULL DEFAULT '',
+    email      TEXT NOT NULL DEFAULT '',
+    kind       TEXT NOT NULL,                   -- nickname | password
+    old_value  TEXT NOT NULL DEFAULT '',
+    new_value  TEXT NOT NULL DEFAULT '',
+    actor      TEXT NOT NULL DEFAULT 'user',    -- user | admin
+    ip         TEXT NOT NULL DEFAULT '',
+    at         TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_user_changes_uid ON user_changes (user_id, at DESC);
+
+-- 后台留言（管理员 → 用户）。主站登录后会弹出一次展示。
+CREATE TABLE IF NOT EXISTS user_messages (
+    id         BIGSERIAL PRIMARY KEY,
+    user_id    TEXT NOT NULL,
+    body       TEXT NOT NULL,
+    created_by TEXT NOT NULL DEFAULT 'admin',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    read_at    TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_user_messages_uid ON user_messages (user_id, created_at DESC);
+
+-- 登录态时长偏好：用户每次登录成功后自己选（1h / 1d / 7d / 1m / 永久）
+CREATE TABLE IF NOT EXISTS session_ttl (
+    user_id     TEXT PRIMARY KEY,
+    ttl_seconds BIGINT NOT NULL,
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- 管理后台「进入用户账户」只读通道。
+--   session_id 对应 LibreChat sessions._id；只读判定按 user_id 生效（access token 里
+--   没有 sessionId，无法更细粒度），观察期间该用户本人也会被挡在写操作外（可接受）。
+--   return_cookie 保存管理员进只读模式前的 Cookie 头，退出时原样还原。
+CREATE TABLE IF NOT EXISTS impersonations (
+    id            TEXT PRIMARY KEY,
+    session_id    TEXT NOT NULL DEFAULT '',
+    user_id       TEXT NOT NULL,
+    admin         TEXT NOT NULL DEFAULT '',
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires_at    TIMESTAMPTZ,
+    ended_at      TIMESTAMPTZ,
+    return_cookie TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_impersonations_uid ON impersonations (user_id) WHERE ended_at IS NULL;
+
+-- 每用户一次性提醒状态（首次登录改密提醒的「稍后」时间）
+CREATE TABLE IF NOT EXISTS user_meta (
+    user_id          TEXT PRIMARY KEY,
+    pwd_snooze_until TIMESTAMPTZ,
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- 邀请码上的「当前昵称」（原始昵称仍在 nickname 列，注册后不改）
+ALTER TABLE invites ADD COLUMN IF NOT EXISTS nickname_now TEXT NOT NULL DEFAULT '';

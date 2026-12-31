@@ -88,6 +88,8 @@ services:
       LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY}
       DATABASE_URL: postgresql://umf:${POSTGRES_PASSWORD}@postgres:5432/umf
       JWT_SECRET: ${JWT_SECRET}
+      # 登录态时长选择器要重签 refreshToken，密钥必须和 api 一致
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET}
       UMF_UI_ORIGIN: https://${DOMAIN}
       BRAIN_DEBUG: ${BRAIN_DEBUG:-0}
       # 所有"杂活"都走这个别名，改一处就能全站换更便宜的模型
@@ -105,6 +107,8 @@ services:
     volumes:
       # LLMLingua 的模型缓存，重启不用重下
       - brain_cache:/data/hf
+      # 统计页的价格从模型卡描述里解析（¥输入/输出）
+      - ./librechat/librechat.yaml:/app/librechat.yaml:ro
     depends_on:
       - litellm
       - postgres

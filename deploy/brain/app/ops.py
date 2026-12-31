@@ -12,6 +12,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import json
 import logging
 import os
@@ -21,6 +23,7 @@ import string
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
+from email.utils import formatdate
 from typing import Any, Optional
 
 import httpx
@@ -162,7 +165,8 @@ def _gen_code() -> str:
 async def list_invites(request: Request):
     await _me(request)
     rows = await db.fetch(
-        """SELECT code, nickname, note, created_at, expires_at, used_at, used_by, used_email, revoked
+        """SELECT code, nickname, nickname_now, note, created_at, expires_at, used_at,
+                  used_by, used_email, revoked, auto_email, (pw_enc IS NOT NULL AND pw_enc <> '') AS has_pw
            FROM invites ORDER BY created_at DESC LIMIT 300"""
     )
     out = [dict(r) for r in rows]
@@ -190,6 +194,11 @@ async def list_invites(request: Request):
             r["alive"] = alive.get(uid, True)
         else:
             r["alive"] = None
+        # bound = 已经注册成账号（之后这个码就是登录码，不再受过期时间限制）
+        r["bound"] = bool(r.get("used_at") and r.get("auto_email") and r.get("has_pw"))
+        r["expired"] = bool(r["expires_at"] and r["expires_at"] < datetime.now(timezone.utc))
+        # 「当前昵称」：用户在站里改过就用新的，没改过就等于原始昵称
+        r["nickname_now"] = r.get("nickname_now") or r.get("nickname") or ""
     return {"invites": out}
 
 
@@ -395,6 +404,21 @@ def _invite_rate_hit(ip: str) -> None:
     _INV_TRIES.setdefault(ip, []).append(time.time())
 
 
+def _invite_bound(row) -> bool:
+    """这个码是不是已经注册成账号了（之后它就是"登录码"，不再过期）。
+
+    ★ 2026-12 修：以前 used_at 之后 expires_at 仍然生效，结果
+      "码已经注册过、人也用了一周"，第八天再输同一个码就报
+      「邀请码已过期」—— 朋友以为账号没了，后台却只看到一条过期记录。
+      过期时间只该管"首次注册"，绑定账号之后它等同于密码，
+      作废的唯一方式是 revoked（后台停用 / 用户自己改密码）。
+    """
+    try:
+        return bool(row["used_at"] and row["auto_email"] and row["pw_enc"])
+    except Exception:  # noqa: BLE001
+        return False
+
+
 @router.post("/api/ops/public/invite-login")
 async def invite_login(request: Request):
     """邀请码 → 会话。
@@ -427,7 +451,7 @@ async def invite_login(request: Request):
     if row["revoked"]:
         await auth.log_login("user", False, "", f"邀请码已作废: {code}", ip, ua)
         raise HTTPException(403, "邀请码已作废")
-    if row["expires_at"] and row["expires_at"] < datetime.now(timezone.utc):
+    if not _invite_bound(row) and row["expires_at"] and row["expires_at"] < datetime.now(timezone.utc):
         await auth.log_login("user", False, "", f"邀请码已过期: {code}", ip, ua)
         raise HTTPException(403, "邀请码已过期")
 
@@ -523,7 +547,7 @@ async def _grant_access(row, ip: str, ua: str, how: str = "邀请码登录"):
         str(user.get("_id") or ""),
     )
     try:
-        await auth.log_login("user", True, email, how, ip, ua)
+        await auth.log_login("user", True, email, how, ip, ua, str(user.get("_id") or ""))
     except Exception:  # noqa: BLE001
         pass
 
@@ -575,6 +599,23 @@ async def vendor_icon(name: str):
         media_type="image/svg+xml",
         headers={"Cache-Control": "public, max-age=604800"},
     )
+
+
+# ---------------- 前端第三方库（本地静态文件） ----------------
+# 数据统计板块用的 ECharts 放这里：不走 CDN（国内网络时快时慢），也不进
+# web/app（那是 extract-static.sh 每次 rm -rf 的产物目录）。
+VENDOR_DIR = Path(__file__).with_name("static") / "vendor"
+
+
+@router.get("/umf-ui/vendor/{name}")
+async def vendor_file(name: str):
+    if not re.fullmatch(r"[a-z0-9.]{1,48}", name or "") or ".." in name:
+        raise HTTPException(404, "没有这个文件")
+    path = VENDOR_DIR / name
+    if not path.is_file():
+        raise HTTPException(404, "没有这个文件")
+    media = "application/javascript" if name.endswith(".js") else "application/octet-stream"
+    return FileResponse(path, media_type=media, headers={"Cache-Control": "public, max-age=604800"})
 
 
 # ---------------- 二维码通行证（公开 + 后台） ----------------
@@ -711,16 +752,17 @@ async def qr_login(request: Request):
     if link["revoked"]:
         await auth.log_login("user", False, "", "二维码已作废", ip, ua)
         raise HTTPException(403, "这张卡片已被作废")
-    if link["expires_at"] and link["expires_at"] < datetime.now(timezone.utc):
-        await auth.log_login("user", False, "", "二维码已过期", ip, ua)
-        raise HTTPException(403, "这张卡片已过期，请找站长要一张新的")
 
     row = await db.fetchrow("SELECT * FROM invites WHERE code = $1", link["code"])
     if not row:
         raise HTTPException(404, "这张卡片对应的邀请码已不存在")
     if row["revoked"]:
         raise HTTPException(403, "这张卡片已被作废")
-    if row["expires_at"] and row["expires_at"] < datetime.now(timezone.utc):
+    bound = _invite_bound(row)
+    if not bound and link["expires_at"] and link["expires_at"] < datetime.now(timezone.utc):
+        await auth.log_login("user", False, "", "二维码已过期", ip, ua)
+        raise HTTPException(403, "这张卡片已过期，请找站长要一张新的")
+    if not bound and row["expires_at"] and row["expires_at"] < datetime.now(timezone.utc):
         raise HTTPException(403, "这张卡片已过期")
 
     # 先记一笔再登录：失败也要留下"有人拿这张卡试过"的痕迹
@@ -831,9 +873,13 @@ async def users(request: Request, q: str = ""):
     people = mg.list_users(limit=300, q=q)
     # 每个用户带上记忆条数与最近登录，后台一眼能看出"谁在用、谁只是注册了"
     ids = [p["id"] for p in people]
+    emails = sorted({p["email"] for p in people if p.get("email")})
     mem: dict[str, int] = {}
     last: dict[str, Any] = {}
+    last_by_email: dict[str, Any] = {}
     bans: dict[str, Any] = {}
+    changes: dict[str, list[dict[str, Any]]] = {}
+    invites_of: dict[str, dict[str, Any]] = {}
     if ids:
         for r in await db.fetch(
             """SELECT user_id, count(*) AS n FROM memories
@@ -847,6 +893,16 @@ async def users(request: Request, q: str = ""):
             ids,
         ):
             last[r["user_id"]] = {"at": r["at"], "ip": r["ip"]}
+        # 历史数据兜底：老记录（2026-12-31 之前）user_id 全是空，只有邮箱。
+        # 按邮箱再查一遍，省得修好之后旧账号仍显示「从未」。
+        if emails:
+            for r in await db.fetch(
+                """SELECT DISTINCT ON (email) email, at, ip FROM login_events
+                   WHERE actor = 'user' AND user_id IS NULL AND email = ANY($1::text[])
+                   ORDER BY email, at DESC""",
+                emails,
+            ):
+                last_by_email[r["email"]] = {"at": r["at"], "ip": r["ip"]}
         # 停用状态：有 released_at 的是历史记录，不算停用
         for r in await db.fetch(
             """SELECT user_id, banned_at, note FROM user_bans
@@ -854,10 +910,32 @@ async def users(request: Request, q: str = ""):
             ids,
         ):
             bans[r["user_id"]] = {"at": r["banned_at"], "note": r["note"]}
+        # 改昵称 / 改登录码 的日志（最近 8 条）
+        for r in await db.fetch(
+            """SELECT user_id, kind, old_value, new_value, actor, at FROM user_changes
+               WHERE user_id = ANY($1::text[]) ORDER BY at DESC""",
+            ids,
+        ):
+            changes.setdefault(r["user_id"], []).append(dict(r))
+        # 原始昵称：注册时写在 invites.nickname 里，用户后来改了昵称也不会动它
+        for r in await db.fetch(
+            """SELECT used_by, code, nickname, nickname_now FROM invites
+               WHERE used_by = ANY($1::text[])""",
+            ids,
+        ):
+            invites_of[r["used_by"]] = {
+                "code": r["code"],
+                "orig_name": r["nickname"] or "",
+                "code_nickname": r["nickname_now"] or "",
+            }
     for p in people:
         p["memories"] = mem.get(p["id"], 0)
-        p["last_login"] = last.get(p["id"])
+        p["last_login"] = last.get(p["id"]) or last_by_email.get(p.get("email") or "")
         p["banned"] = bans.get(p["id"])
+        p["changes"] = changes.get(p["id"], [])[:8]
+        inv = invites_of.get(p["id"]) or {}
+        p["code"] = inv.get("code") or ""
+        p["orig_name"] = inv.get("orig_name") or ""
     return {"users": people, "mongo": True}
 
 
@@ -1325,6 +1403,7 @@ async def log_user_login(request: Request):
         str(body.get("reason") or ""),
         _ip(request),
         request.headers.get("user-agent", ""),
+        str(body.get("user_id") or ""),
     )
     # 顺手把 user_id 补上：后台要能从一条登录记录直接跳到那个人。
     # 用子查询定位刚插入的那行，避免并发下错行。
@@ -1542,3 +1621,329 @@ async def ima_chat_ask(chat_id: str, request: Request):
         raise HTTPException(404, "会话不存在") from exc
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(502, f"IMA 请求失败：{str(exc)[:200]}") from exc
+
+
+# ============================================================================
+# 2026-12 新增：登录态时长 / 只读代登 / 留言 / 数据统计
+# ============================================================================
+
+from . import sess, stats  # noqa: E402  （放这里是为了不改文件顶部的 import 段）
+
+
+def _cookie_of(request: Request, name: str) -> str:
+    """从 Cookie 头里取一个值（不依赖 Starlette 的 cookie 解析，Caddy 的
+    forward_auth 转发过来时它可能没有按常规走）。"""
+    raw = request.headers.get("cookie") or ""
+    for part in raw.split(";"):
+        k, _, v = part.strip().partition("=")
+        if k == name:
+            return v
+    return ""
+
+
+@router.post("/api/ops/public/session-ttl")
+async def session_ttl(request: Request):
+    """登录成功后用户选「这次登录态维持多久」。不需要后台 token：
+    凭据就是浏览器里那张 httpOnly 的 refreshToken 本身。"""
+    rt = _cookie_of(request, "refreshToken")
+    if not rt:
+        raise HTTPException(401, "没有登录态")
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        body = {}
+    ttl = str(body.get("ttl") or "").strip()
+    if ttl not in sess.TTL_CHOICES:
+        raise HTTPException(400, "时长选项只能是 1h / 1d / 7d / 1m / forever")
+    got = await asyncio.to_thread(sess.apply_ttl, rt, ttl)
+    if not got:
+        raise HTTPException(401, "登录态已失效，请重新登录")
+    try:
+        await db.execute(
+            """INSERT INTO session_ttl (user_id, ttl_seconds, updated_at)
+               VALUES ($1, $2, now())
+               ON CONFLICT (user_id) DO UPDATE SET ttl_seconds = EXCLUDED.ttl_seconds, updated_at = now()""",
+            got["user_id"],
+            got["ttl_seconds"],
+        )
+    except Exception as exc:  # noqa: BLE001
+        log.debug("save session_ttl failed: %s", exc)
+    resp = JSONResponse(
+        {
+            "ok": True,
+            "ttl": ttl,
+            "ttl_label": sess.TTL_LABELS.get(ttl, ttl),
+            "expires_at": got["expires_ts"],
+        }
+    )
+    resp.headers.append("set-cookie", sess.cookie_header("refreshToken", got["refresh_token"], got["expires_ts"]))
+    resp.headers.append("set-cookie", sess.cookie_header("token_provider", "librechat", got["expires_ts"]))
+    return resp
+
+
+# ---------------------------------------------------------------- 只读代登（进入用户账户）
+
+def _jwt_uid(authorization: str) -> str:
+    """校验 access token（与 main.verify_token 同口径），返回 uid；不行返回空串。"""
+    if not authorization.lower().startswith("bearer "):
+        return ""
+    token = authorization.split(" ", 1)[1].strip()
+    try:
+        head, body, sig = token.split(".")
+        expected = hmac.new(settings.jwt_secret.encode(), f"{head}.{body}".encode(), hashlib.sha256).digest()
+        import base64 as _b64mod
+
+        pad = "=" * (-len(sig) % 4)
+        if not hmac.compare_digest(_b64mod.urlsafe_b64decode(sig + pad), expected):
+            return ""
+        payload = json.loads(_b64mod.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+    except Exception:  # noqa: BLE001
+        return ""
+    exp = payload.get("exp") or 0
+    if exp and float(exp) < time.time():
+        return ""
+    return str(payload.get("id") or payload.get("userId") or payload.get("sub") or "")
+
+
+async def _is_readonly(uid: str) -> dict[str, Any] | None:
+    if not uid:
+        return None
+    try:
+        row = await db.fetchrow(
+            """SELECT id, admin, expires_at FROM impersonations
+               WHERE user_id = $1 AND ended_at IS NULL AND (expires_at IS NULL OR expires_at > now())
+               ORDER BY created_at DESC LIMIT 1""",
+            uid,
+        )
+        return dict(row) if row else None
+    except Exception as exc:  # noqa: BLE001
+        log.warning("readonly check failed: %s", exc)
+        return None
+
+
+@router.get("/api/ops/public/ro-guard")
+async def ro_guard(request: Request):
+    """Caddy 的 forward_auth 调这里：只读模式下的写请求一律 403。
+
+    ★ 为什么在网关拦而不是只在界面上藏按钮：界面是给好人看的，
+      只读要真的"只能看不能动"，必须在请求层挡（对话、归档、改头像、
+      改密码、撤回……全是 POST/PUT/PATCH/DELETE）。
+    """
+    method = (request.headers.get("x-forwarded-method") or request.method or "GET").upper()
+    uri = (request.headers.get("x-forwarded-uri") or "").split("?", 1)[0]
+    if method in ("GET", "HEAD", "OPTIONS"):
+        return {"ok": True}
+    # 认证/登出必须放行：不然进得去出不来，连只读页都刷不动
+    if uri.startswith("/api/auth/") or uri.startswith("/api/ops/"):
+        return {"ok": True}
+    uid = _jwt_uid(request.headers.get("authorization") or "")
+    imp = await _is_readonly(uid)
+    if imp:
+        raise HTTPException(403, "只读模式：当前是「进入用户账户」通道，只能查看，不能修改")
+    return {"ok": True}
+
+
+@router.post("/api/ops/users/{uid}/impersonate")
+async def impersonate(uid: str, request: Request):
+    """后台「进入用户账户」：拿一张该用户的**只读**会话。
+
+    做法（★ 不再碰用户密码）：
+      ① 确认用户在 Mongo 里存在
+      ② 直接给这个用户在 Mongo sessions 里建一行会话，用 JWT_REFRESH_SECRET
+         签一个到期时间按管理员所选时长的 refreshToken
+      ③ 记一条 impersonation（网关据此放行 GET、拦截写），并把管理员原来的
+         Cookie 存进 return_cookie，退出时原样还原
+
+    ★ 为什么不用「临时改密码 → 调 /api/auth/login」的老办法：
+      LibreChat 的 users.password 存的是 bcrypt 哈希，必须 bcrypt 才能哈希；
+      而且改密码期间一旦进程挂掉，用户自己的登录就废了。直接建会话既安全
+      又不依赖 LibreChat 的登录接口。
+    """
+    me = await _me(request)
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        body = {}
+    ttl = str(body.get("ttl") or "1h").strip()
+    if ttl not in sess.TTL_CHOICES:
+        ttl = "1h"
+    ttl_seconds = int(sess.TTL_CHOICES[ttl])
+
+    if not mg.ready():
+        raise HTTPException(503, "数据库暂不可用")
+    u = await asyncio.to_thread(mg.get_user, uid) or {}
+    email = u.get("email") or ""
+    if not email:
+        raise HTTPException(404, "找不到这个账号")
+
+    import bson  # 局部导入：只有这里直接造 ObjectId
+
+    sid = bson.ObjectId()
+    exp_ts = time.time() + ttl_seconds
+    when = datetime.fromtimestamp(exp_ts, tz=timezone.utc)
+    rt = sess.sign_refresh(uid, str(sid), exp_ts)
+    if not await asyncio.to_thread(mg.create_session, str(sid), uid, rt, when):
+        raise HTTPException(502, "创建只读会话失败")
+    session_id = str(sid)
+
+    imp_id = "imp_" + uuid.uuid4().hex[:14]
+    await db.execute(
+        """INSERT INTO impersonations (id, session_id, user_id, admin, expires_at, return_cookie)
+           VALUES ($1, $2, $3, $4, now() + ($5 || ' seconds')::interval, $6)""",
+        imp_id,
+        session_id,
+        uid,
+        me["username"],
+        str(ttl_seconds),
+        request.headers.get("cookie", "")[:4000],
+    )
+    await auth.log_login(
+        "admin",
+        True,
+        username=f"代登 {email}",
+        reason=f"只读进入 by {me['username']}",
+        ip=_ip(request),
+        ua=request.headers.get("user-agent", ""),
+    )
+    resp = JSONResponse(
+        {
+            "ok": True,
+            "id": imp_id,
+            "uid": uid,
+            "email": email,
+            "name": u.get("name") or "",
+            "ttl": ttl,
+            "ttl_label": sess.TTL_LABELS.get(ttl, ttl),
+            "expires_at": exp_ts,
+        }
+    )
+    resp.headers.append("set-cookie", sess.cookie_header("refreshToken", rt, exp_ts))
+    resp.headers.append("set-cookie", sess.cookie_header("token_provider", "librechat", exp_ts))
+    # 给前端看的标记（非 httpOnly），用来显示"只读模式"横幅
+    resp.headers.append(
+        "set-cookie",
+        f"umf_ro={imp_id}; Path=/; Expires={formatdate(exp_ts, usegmt=True)}; Secure; SameSite=Lax",
+    )
+    log.info("impersonate %s as %s (%s)", me["username"], uid, email)
+    return resp
+
+
+@router.post("/api/ops/public/ro-exit")
+async def ro_exit(request: Request):
+    """退出只读模式：结束 impersonation，还原管理员自己的 Cookie。"""
+    imp_id = _cookie_of(request, "umf_ro")
+    rt = _cookie_of(request, "refreshToken")
+    row = None
+    if imp_id:
+        row = await db.fetchrow("SELECT * FROM impersonations WHERE id = $1 AND ended_at IS NULL", imp_id)
+    if not row and rt:
+        info = await asyncio.to_thread(mg.session_info, rt)
+        if info:
+            row = await db.fetchrow(
+                """SELECT * FROM impersonations WHERE session_id = $1 AND ended_at IS NULL
+                   ORDER BY created_at DESC LIMIT 1""",
+                info["session_id"],
+            )
+    if row:
+        await db.execute("UPDATE impersonations SET ended_at = now() WHERE id = $1", row["id"])
+        # 顺手注销这个只读会话（删 sessions 行）
+        try:
+            await asyncio.to_thread(mg.delete_session, row["session_id"])
+        except Exception as exc:  # noqa: BLE001
+            log.debug("delete readonly session failed: %s", exc)
+
+    resp = JSONResponse({"ok": True})
+    resp.headers.append("set-cookie", "umf_ro=; Path=/; Max-Age=0; Secure; SameSite=Lax")
+    # 还原管理员进只读模式前的登录态（Cookie 头里的每一对原样回写）
+    saved = (row["return_cookie"] if row else "") or ""
+    restored = set()
+    for part in saved.split(";"):
+        k, _, v = part.strip().partition("=")
+        if not k or not v or k == "umf_ro":
+            continue
+        restored.add(k)
+        resp.headers.append("set-cookie", f"{k}={v}; Path=/; HttpOnly; Secure; SameSite=Strict")
+    # 进去之前浏览器里没有站点登录态：把只读会话的 refreshToken 清掉，
+    # 否则退出后会"半登录"在一个已经删掉的会话上（下一次刷新才被踢）。
+    if "refreshToken" not in restored:
+        resp.headers.append(
+            "set-cookie", "refreshToken=; Path=/; Max-Age=0; Secure; SameSite=Strict; HttpOnly"
+        )
+    if "token_provider" not in restored:
+        resp.headers.append(
+            "set-cookie", "token_provider=; Path=/; Max-Age=0; Secure; SameSite=Strict"
+        )
+    return resp
+
+
+# ---------------------------------------------------------------- 留言
+
+@router.post("/api/ops/messages")
+async def send_message(request: Request):
+    """给一个或多个用户留言。用户下次进站会弹一次窗展示。"""
+    me = await _me(request)
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        body = {}
+    text = str(body.get("body") or "").strip()[:2000]
+    uids = [str(x) for x in (body.get("user_ids") or []) if str(x).strip()]
+    if not text:
+        raise HTTPException(400, "留言内容不能为空")
+    if not uids:
+        raise HTTPException(400, "先至少选一个人")
+    sent = 0
+    for uid in uids:
+        await db.execute(
+            "INSERT INTO user_messages (user_id, body, created_by) VALUES ($1, $2, $3)",
+            uid,
+            text,
+            me["username"],
+        )
+        sent += 1
+    return {"ok": True, "sent": sent}
+
+
+@router.get("/api/ops/messages")
+async def list_messages(request: Request, limit: int = 200):
+    await _me(request)
+    rows = await db.fetch(
+        """SELECT id, user_id, body, created_by, created_at, read_at
+           FROM user_messages ORDER BY created_at DESC LIMIT $1""",
+        min(max(limit, 1), 500),
+    )
+    out = [dict(r) for r in rows]
+    if mg.ready() and out:
+        ids = sorted({r["user_id"] for r in out})
+        try:
+            import bson
+
+            oids = []
+            for i in ids:
+                try:
+                    oids.append(bson.ObjectId(i))
+                except Exception:  # noqa: BLE001
+                    pass
+            names = {
+                str(u["_id"]): (u.get("name") or u.get("email") or "")
+                for u in mg.col("users").find({"_id": {"$in": oids}}, {"name": 1, "email": 1})
+            }
+            for r in out:
+                r["name"] = names.get(r["user_id"], "")
+        except Exception as exc:  # noqa: BLE001
+            log.debug("messages name lookup failed: %s", exc)
+    return {"messages": out}
+
+
+# ---------------------------------------------------------------- 数据统计（后台）
+
+@router.get("/api/ops/stats")
+async def ops_stats(request: Request, uid: str = ""):
+    await _me(request)
+    data = await asyncio.to_thread(stats.overview, uid.strip() or None)
+    if mg.ready():
+        people = await asyncio.to_thread(mg.list_users, 300, "")
+        data["users"] = [
+            {"id": p["id"], "name": p["name"], "email": p["email"]} for p in people
+        ]
+    return data

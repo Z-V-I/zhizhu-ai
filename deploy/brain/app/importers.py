@@ -552,8 +552,46 @@ def parse_gemini_activity(
         只能靠"同后缀、但没被 href 引用过"认出来。
     """
     body = raw_html[raw_html.find("<body"):] if "<body" in raw_html else raw_html
-    blocks = body.split('<div class="outer-cell')[1:]
+    return _parse_gemini_blocks(body.split('<div class="outer-cell')[1:], fetch_attach, files_by_suffix)
 
+
+def parse_gemini_activity_stream(chunks, fetch_attach=None, files_by_suffix=None) -> list[dict[str, Any]]:
+    """流式版 parse_gemini_activity：适合几百 MB 的 Takeout HTML。
+
+    按 `outer-cell` 边界边读边切块，内存里最多同时存在一个块。
+    """
+    def blocks():
+        buf = ""
+        started = False
+        for chunk in chunks:
+            buf += chunk
+            if not started:
+                k = buf.find("<body")
+                if k < 0:
+                    # 头部还没读完：只留尾巴，防止把 <body 切两半
+                    buf = buf[-64:]
+                    continue
+                buf = buf[k:]
+                started = True
+            while True:
+                i = buf.find('<div class="outer-cell')
+                if i < 0:
+                    break
+                j = buf.find('<div class="outer-cell', i + 20)
+                if j < 0:
+                    break
+                yield buf[i + len('<div class="outer-cell'):j]
+                buf = buf[j:]
+        # 收尾：最后一个块
+        i = buf.find('<div class="outer-cell')
+        if i >= 0:
+            yield buf[i + len('<div class="outer-cell'):]
+
+    return _parse_gemini_blocks(list(blocks()), fetch_attach, files_by_suffix)
+
+
+def _parse_gemini_blocks(blocks, fetch_attach=None, files_by_suffix=None) -> list[dict[str, Any]]:
+    """逐块解析（整段版与流式版共用）。blocks 每项是 outer-cell 之后、下一个之前的那段。"""
     # cid -> [(iso_time, question, answer, attachments)]
     by_conv: dict[str, list[tuple[str, str, str, list, list]]] = {}
 
@@ -795,7 +833,8 @@ def parse_deepseek_zip(raw: bytes) -> list[dict[str, Any]]:
     为什么按索引排序而不是按文件名：文件名是 uuid，没有任何时间含义；
     索引里的 updated_at 才是"最近聊过"的真实顺序，用户期望先看到最近的。
     """
-    with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+    _src = raw if isinstance(raw, (str, os.PathLike)) else io.BytesIO(raw)
+    with zipfile.ZipFile(_src) as zf:
         names = zf.namelist()
 
         # zip 里可能套一层目录，取最短的公共前缀
@@ -1124,3 +1163,237 @@ def chunks_for_extract(convs: list[dict[str, Any]], limit: int = 40, size: int =
         if len(out) >= limit:
             return out
     return out
+
+
+# ---------------------------------------------------------------- 大文件流式导入
+#
+# 为什么另外加一条 collect_file(path, filename)：
+#   原来的 collect(raw: bytes, name) 把整个文件一次性读进内存再解析。200MB 以内没问题，
+#   但记忆板块允许上传 500MB+ 的导出包（ChatGPT 用了几年的 conversations.json 就是
+#   几百 MB）。bytes 版本在浏览器端要先 FormData 整个文件、服务端再 file.read() 全读，
+#   两头都会 OOM。
+#   所以大文件走「分片上传到磁盘 → 从磁盘流式解析」：
+#     · zip 直接用 ZipFile(path)，不把整包读进内存
+#     · ChatGPT conversations.json 用 iter_json_array 一条一条解
+#     · Gemini Takeout HTML 按 outer-cell 边读边切块
+#   小文件仍然走 collect(bytes)，两条路的结果结构完全一致。
+
+_JSON_SPECIAL = re.compile(r'["\\\[\]{},]')
+
+
+def iter_json_array(chunks):
+    """流式切分顶层 JSON 数组，逐元素 yield 原文字符串。
+
+    只需要认两种状态：在字符串里（处理转义）和不在字符串里（数括号深度）。
+    顶层数组 depth=1 时遇到逗号 = 一个元素结束。
+    """
+    depth = 0
+    in_str = False
+    esc = False
+    cur: list[str] = []
+    started = False
+    for chunk in chunks:
+        i, n = 0, len(chunk)
+        while i < n:
+            m = _JSON_SPECIAL.search(chunk, i)
+            j = m.start() if m else n
+            if j > i:
+                if depth >= 1 or in_str:
+                    cur.append(chunk[i:j])
+                i = j
+                continue
+            c = chunk[i]
+            if in_str:
+                cur.append(c)
+                if esc:
+                    esc = False
+                elif c == "\\":
+                    esc = True
+                elif c == '"':
+                    in_str = False
+                i += 1
+                continue
+            if c == '"':
+                if depth >= 1:
+                    cur.append(c)
+                in_str = True
+            elif c == "[":
+                if started:
+                    depth += 1
+                    cur.append(c)
+                else:
+                    started = True
+                    depth = 1
+            elif c == "{":
+                depth += 1
+                cur.append(c)
+            elif c == "}":
+                depth -= 1
+                cur.append(c)
+            elif c == "]":
+                depth -= 1
+                if depth == 0 and started:
+                    s = "".join(cur).strip()
+                    if s:
+                        yield s
+                    cur = []
+                    started = False
+                    in_str = False
+                    esc = False
+                else:
+                    cur.append(c)
+            elif c == "," and depth == 1:
+                s = "".join(cur).strip()
+                if s:
+                    yield s
+                cur = []
+            else:
+                if depth >= 1:
+                    cur.append(c)
+            i += 1
+    s = "".join(cur).strip()
+    if s and started:
+        yield s
+
+
+def _iter_file_text(fh, size: int = 1 << 20):
+    """按块读文本文件（utf-8，坏字节忽略）。"""
+    while True:
+        b = fh.read(size)
+        if not b:
+            break
+        yield b if isinstance(b, str) else b.decode("utf-8", "ignore")
+
+
+def parse_chatgpt_stream(chunks, fetch_asset=None) -> list[dict[str, Any]]:
+    """流式解析 conversations.json：一次只在内存里放一个会话。"""
+    convs: list[dict[str, Any]] = []
+    for raw in iter_json_array(chunks):
+        try:
+            item = json.loads(raw)
+        except Exception:  # noqa: BLE001
+            continue
+        if isinstance(item, list):
+            for one in item:
+                convs.extend(parse_chatgpt([one], fetch_asset=fetch_asset))
+        else:
+            convs.extend(parse_chatgpt([item], fetch_asset=fetch_asset))
+        if len(convs) >= MAX_CONVS:
+            break
+    return convs
+
+
+def parse_generic_stream(chunks) -> list[dict[str, Any]]:
+    convs: list[dict[str, Any]] = []
+    for raw in iter_json_array(chunks):
+        try:
+            item = json.loads(raw)
+        except Exception:  # noqa: BLE001
+            continue
+        convs.extend(parse_generic(item if isinstance(item, list) else [item]))
+        if len(convs) >= MAX_CONVS:
+            break
+    return convs
+
+
+def _gemini_by_suffix(names: list[str], gem: str) -> dict[str, list[str]]:
+    base_dir = gem.rsplit("/", 1)[0] + "/" if "/" in gem else ""
+    by_sfx: dict[str, list[str]] = {}
+    for n in names:
+        if not n.startswith(base_dir):
+            continue
+        short = n.rsplit("/", 1)[-1]
+        sx = _ge_suffix(short)
+        if sx:
+            by_sfx.setdefault(sx, []).append(short)
+    return by_sfx
+
+
+def collect_file(path: str, filename: str) -> tuple[str, list[dict[str, Any]]]:
+    """从磁盘文件流式解析（collect 的省内存版本）。"""
+    name = (filename or "").lower()
+    stem = (filename or "").rsplit("/", 1)[-1].rsplit(".", 1)[0]
+
+    with open(path, "rb") as fh:
+        head = fh.read(400)
+    head_bs = head.lstrip()
+
+    # ---------------- zip ----------------
+    if name.endswith(".zip") or head[:2] == b"PK":
+        with zipfile.ZipFile(path) as zf:
+            names = zf.namelist()
+            if any(n.endswith("chat_session_index.json") for n in names):
+                convs = parse_deepseek_zip(path)
+                if convs:
+                    return "deepseek", convs
+                raise ValueError("DeepSeek 导出包里没有可用对话（可能全是空会话）")
+
+            gem = _find_gemini_html(zf, names)
+            if gem:
+                fetcher = _make_zip_fetcher(zf, names, gem)
+                with zf.open(gem) as fh2:
+                    convs = parse_gemini_activity_stream(
+                        _iter_file_text(fh2), fetch_attach=fetcher, files_by_suffix=_gemini_by_suffix(names, gem)
+                    )
+                if convs:
+                    return "gemini", convs
+                raise ValueError(
+                    "找到了 Gemini 活动记录，但里面没有提问记录。"
+                    "请确认导出时勾选了「我的活动 → Gemini Apps」"
+                )
+
+            target = next((n for n in names if n.endswith("conversations.json")), None)
+            if target:
+                with zf.open(target) as fh2:
+                    convs = parse_chatgpt_stream(_iter_file_text(fh2))
+                if convs:
+                    return "chatgpt", convs
+                raise ValueError("ChatGPT 导出包里没有可用对话")
+            raise ValueError(
+                "压缩包里没找到可识别的对话文件。\n"
+                "支持：DeepSeek 官方导出、Google Takeout（Gemini）、"
+                "ChatGPT 的 conversations.json、豆包单会话 JSON"
+            )
+
+    # ---------------- HTML ----------------
+    if name.endswith((".html", ".htm")) or head_bs[:5].lower() in (b"<!doc", b"<html"):
+        with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+            convs = parse_gemini_activity_stream(_iter_file_text(fh))
+        if convs:
+            return "gemini", convs
+        raise ValueError("这个 HTML 不是 Google Takeout 的 Gemini 活动记录")
+
+    # ---------------- JSON ----------------
+    if head_bs[:1] in (b"[", b"{"):
+        if head_bs[:1] == b"[":
+            with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+                convs = parse_chatgpt_stream(_iter_file_text(fh))
+            if convs:
+                return "chatgpt", convs
+            with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+                convs = parse_generic_stream(_iter_file_text(fh))
+            if convs:
+                return "generic", convs
+            raise ValueError("JSON 里没有可识别的对话结构")
+        # 单个对象：豆包单会话 / 通用结构，一般不会太大，整读
+        with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+            data = json.load(fh)
+        convs = parse_chatgpt(data)
+        if convs:
+            return "chatgpt", convs
+        convs = parse_doubao(data, fallback_title=stem)
+        if convs:
+            return "doubao", convs
+        convs = parse_generic(data)
+        if convs:
+            return "generic", convs
+        raise ValueError("JSON 里没有可识别的对话结构")
+
+    # ---------------- 纯文本 ----------------
+    with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+        text = fh.read()
+    if not text.strip():
+        raise ValueError("文件是空的")
+    low = text[:2000].lower()
+    platform = "deepseek" if "deepseek" in low else "text"
+    return platform, parse_text(text)

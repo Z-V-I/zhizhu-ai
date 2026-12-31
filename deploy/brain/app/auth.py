@@ -142,13 +142,22 @@ async def log_login(
     reason: str = "",
     ip: str = "",
     ua: str = "",
+    user_id: str = "",
 ) -> None:
-    """登录审计。失败也要记 —— 连续失败是唯一的入侵信号。"""
+    """登录审计。失败也要记 —— 连续失败是唯一的入侵信号。
+
+    ★ user_id 必须在这里写进去。以前只有前端 umf-ui.js 在 /api/auth/login
+      成功后再 POST 一条回来补 user_id —— 可站点的登录走的是
+      /api/ops/public/invite-login（brain 自己发的），那个钩子根本不触发。
+      结果 login_events.user_id 整列为 NULL，后台「最近登录」按
+      user_id 查永远查不到，全部显示「从未」。
+    """
     try:
         await db.execute(
-            """INSERT INTO login_events (actor, email, ok, reason, ip, user_agent)
-               VALUES ($1, $2, $3, $4, $5, $6)""",
+            """INSERT INTO login_events (actor, user_id, email, ok, reason, ip, user_agent)
+               VALUES ($1, $2, $3, $4, $5, $6, $7)""",
             actor,
+            (user_id or None),
             username[:120],
             ok,
             reason[:200],

@@ -3,6 +3,10 @@
 	# ---- 胶水层：记忆中心 / 迁移中心 / 网关接口 ----
 	# flush_interval -1 是 SSE 流式的命门，少了它回复会"憋"成一大段一次性吐出来
 	handle /api/umf/* {
+		# 只读通道（后台「进入用户账户」）的写操作在这里被拦：GET 放行，POST/PUT/DELETE 403
+		forward_auth brain:8000 {
+			uri /api/ops/public/ro-guard
+		}
 		reverse_proxy brain:8000 {
 			flush_interval -1
 		}
@@ -55,14 +59,21 @@
 		reverse_proxy brain:8000
 	}
 
-	# 只收「厂商配置」这一支。整个 /api/admin/* 都转给 brain 会把 LibreChat 自己的
+	# ---- 只收「厂商配置」这一支。整个 /api/admin/* 都转给 brain 会把 LibreChat 自己的
 	# 管理接口（角色、用户、配置）全部 404 掉 —— 那些是 api 容器在管。
 	handle /api/admin/providers* {
+		forward_auth brain:8000 {
+			uri /api/ops/public/ro-guard
+		}
 		reverse_proxy brain:8000
 	}
 
 	# ---- 聊天 API（/images/ 也由它自己发，不用单独转发）----
 	handle /api/* {
+		# 只读通道的写请求拦截（对话、归档、改名、撤回……全是写）
+		forward_auth brain:8000 {
+			uri /api/ops/public/ro-guard
+		}
 		reverse_proxy api:3080 {
 			flush_interval -1
 			transport http {

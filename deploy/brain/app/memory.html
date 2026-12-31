@@ -318,6 +318,9 @@
                 支持：DeepSeek 官方导出包（.zip）· Google Takeout 的 Gemini 记录（.zip / .html）·
                 ChatGPT 的 conversations.json · 豆包单会话 JSON · 纯文本 .txt / .md
               </div>
+              <div class="muted" style="margin-top:6px">
+                大文件也可以：按 8MB 分片上传，500MB 甚至几 GB 的备份不会再把浏览器内存撑爆。
+              </div>
             </div>
             <input type="file" id="file" class="hidden" accept=".json,.txt,.md,.zip" />
             <div class="row" style="margin-top:14px">
@@ -615,11 +618,89 @@
       '</div><div class="muted">识别为：<b>' + esc(s.platform || '未知') + '</b></div>';
   }
 
+  /* ---- 分片上传（大文件）----
+   * 以前是 FormData 一次把整个文件 POST 上去，几百 MB 的备份在浏览器里会先
+   * 整份读进内存 + 整份拼成请求体 —— 手机上直接崩。现在改成：
+   *   init → 按 8MB 切片 PUT → finish（服务端流式落盘、流式解析）
+   * 预览(dry_run=1) 之后服务端会保留临时文件，确认导入时同一个上传直接 finish
+   * dry_run=0，不用再传第二遍。 */
+  var upCache = null;
+
+  function fmtMB(n) {
+    if (n >= 1073741824) return (n / 1073741824).toFixed(2) + ' GB';
+    return (n / 1048576).toFixed(1) + ' MB';
+  }
+
+  function uploadOne(f, onProg) {
+    if (upCache && upCache.file === f && upCache.size === f.size && upCache.name === f.name) {
+      return Promise.resolve(upCache);
+    }
+    upCache = null;
+    var id = '';
+    return api('/api/umf/history/upload/init', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filename: f.name, size: f.size })
+    }).then(function (init) {
+      id = init.id;
+      var chunk = init.chunk_size || (8 * 1024 * 1024);
+      var offset = 0;
+      function next() {
+        if (offset >= f.size) return Promise.resolve();
+        var end = Math.min(f.size, offset + chunk);
+        var blob = f.slice(offset, end);
+        return fetch('/api/umf/history/upload/' + id + '/chunk?offset=' + offset, {
+          method: 'PUT',
+          credentials: 'same-origin',
+          headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/octet-stream' },
+          body: blob
+        }).then(function (r) {
+          if (r.status === 409) {
+            // 服务端收到的长度对不上（弱网断开后重试）：按它报的 offset 续传
+            return r.json().then(function (d) {
+              if (d && typeof d.received === 'number') { offset = d.received; return next(); }
+              throw new Error('上传中断，请重试');
+            });
+          }
+          if (r.status === 401) throw new Error('登录已过期，回聊天页刷新一下再来');
+          if (!r.ok) return r.text().then(function (t) {
+            var m = t.slice(0, 200);
+            try { var j = JSON.parse(t); m = j.detail || j.message || m; } catch (e) { /* 非 JSON */ }
+            throw new Error(m || ('上传失败 ' + r.status));
+          });
+          offset = end;
+          if (onProg) { try { onProg(offset, f.size); } catch (e) { /* ignore */ } }
+          return next();
+        });
+      }
+      return next().then(function () {
+        upCache = { file: f, size: f.size, name: f.name, id: id };
+        return upCache;
+      });
+    }).catch(function (err) {
+      if (id) {
+        fetch('/api/umf/history/upload/' + id, {
+          method: 'DELETE', credentials: 'same-origin',
+          headers: { 'Authorization': 'Bearer ' + token }
+        }).catch(function () {});
+      }
+      throw err;
+    });
+  }
+
+  function upProg(sent, total) {
+    var el = document.getElementById('histUp');
+    if (!el) return;
+    var pct = total ? Math.floor(sent / total * 100) : 100;
+    el.textContent = '正在上传 ' + fmtMB(sent) + ' / ' + fmtMB(total) + '（' + pct + '%）…';
+  }
+
   document.getElementById('histPreviewBtn').addEventListener('click', function () {
     if (!picked) return;
-    var fd = new FormData(); fd.append('file', picked);
-    histOut('<div class="muted">正在解析备份，不写入任何东西…</div>');
-    api('/api/umf/history/import?dry_run=1', { method: 'POST', body: fd }).then(function (d) {
+    histOut('<div class="muted" id="histUp">准备上传…</div>');
+    uploadOne(picked, upProg).then(function (up) {
+      histOut('<div class="muted">正在解析备份，不写入任何东西…</div>');
+      return api('/api/umf/history/upload/' + up.id + '/finish?dry_run=1', { method: 'POST' });
+    }).then(function (d) {
       var html = histStatBlock(d.stats);
       html += '<div style="margin:12px 0 6px">会导入这些对话（前 15 个）：</div>';
       (d.preview || []).forEach(function (c) {
@@ -641,9 +722,12 @@
 
   document.getElementById('histImportBtn').addEventListener('click', function () {
     if (!picked) return;
-    var fd = new FormData(); fd.append('file', picked);
-    histOut('<div class="muted">正在写入历史对话，请稍候…</div>');
-    api('/api/umf/history/import?dry_run=0', { method: 'POST', body: fd }).then(function (d) {
+    histOut('<div class="muted" id="histUp">准备上传…</div>');
+    uploadOne(picked, upProg).then(function (up) {
+      histOut('<div class="muted">正在写入历史对话，请稍候…</div>');
+      return api('/api/umf/history/upload/' + up.id + '/finish?dry_run=0', { method: 'POST' })
+        .then(function (d) { upCache = null; return d; }, function (e) { upCache = null; throw e; });
+    }).then(function (d) {
       var r = d.result || {};
       var html = '<div class="chip ok">导入完成</div>' +
         '<div class="stat" style="margin-top:10px">' +

@@ -14,8 +14,10 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from contextlib import asynccontextmanager
 from typing import Any, Optional
@@ -1440,3 +1442,409 @@ async def bulk_avatar(request: Request, x_admin: Optional[str] = Header(default=
         )
         done += 1
     return {"ok": True, "written": done, "backend": avatars.backend()}
+
+
+# ============================================================================
+# 2026-12 新增：账号自助（昵称/登录码）、留言、统计、会话厂商、大文件分片上传
+# ============================================================================
+
+from . import sess, stats  # noqa: E402
+
+
+async def _invite_of(uid: str, email: str) -> Optional[dict[str, Any]]:
+    """找这个用户当前在用的邀请码（登录码）。"""
+    try:
+        row = await db.fetchrow(
+            """SELECT * FROM invites
+               WHERE NOT revoked AND (used_by = $1 OR ($2 <> '' AND auto_email = $2))
+               ORDER BY used_at DESC NULLS LAST, created_at DESC LIMIT 1""",
+            uid,
+            email or "",
+        )
+        return dict(row) if row else None
+    except Exception as exc:  # noqa: BLE001
+        log.warning("invite lookup failed: %s", exc)
+        return None
+
+
+@app.get("/api/umf/me/meta")
+async def me_meta(uid: str = Depends(current_user)):
+    """账户设置页要的：当前昵称、原始昵称、当前登录码、是否该提醒改码。"""
+    u = (await asyncio.to_thread(mg.get_user, uid)) if mg.ready() else None
+    u = u or {}
+    email = u.get("email") or ""
+    inv = await _invite_of(uid, email)
+    pwd_changed = False
+    ask = False
+    ttl_row = None
+    try:
+        n = await db.fetchrow(
+            "SELECT count(*) AS n FROM user_changes WHERE user_id = $1 AND kind = 'password'", uid
+        )
+        pwd_changed = bool(n and n["n"])
+        snooze = await db.fetchrow("SELECT pwd_snooze_until FROM user_meta WHERE user_id = $1", uid)
+        now = datetime.now(timezone.utc)
+        ask = (not pwd_changed) and (
+            not snooze
+            or not snooze["pwd_snooze_until"]
+            or snooze["pwd_snooze_until"].astimezone(timezone.utc) < now
+        )
+        ttl_row = await db.fetchrow("SELECT ttl_seconds, updated_at FROM session_ttl WHERE user_id = $1", uid)
+    except Exception as exc:  # noqa: BLE001
+        log.debug("meta lookup failed: %s", exc)
+    return {
+        "uid": uid,
+        "name": u.get("name") or "",
+        "email": email,
+        "code": (inv or {}).get("code") or "",
+        "orig_name": (inv or {}).get("nickname") or "",
+        "pwd_changed": pwd_changed,
+        "ask_pwd": ask,
+        "ttl_seconds": int(ttl_row["ttl_seconds"]) if ttl_row else 0,
+    }
+
+
+@app.post("/api/umf/me/nickname")
+async def me_nickname(request: Request, uid: str = Depends(current_user)):
+    body = await request.json()
+    name = str(body.get("name") or "").strip()
+    if len(name) < 3:
+        raise HTTPException(400, "昵称至少 3 个字符")
+    if len(name) > 24:
+        raise HTTPException(400, "昵称最长 24 个字符")
+    if not mg.ready():
+        raise HTTPException(503, "数据库暂不可用")
+    u = await asyncio.to_thread(mg.get_user, uid) or {}
+    old = u.get("name") or ""
+    if name == old:
+        raise HTTPException(400, "新昵称和现在的一样")
+    if not await asyncio.to_thread(mg.set_name, uid, name):
+        raise HTTPException(502, "改名失败，请稍后再试")
+    try:
+        await db.execute(
+            """UPDATE invites SET nickname_now = $2
+               WHERE used_by = $1 OR ($3 <> '' AND auto_email = $3)""",
+            uid,
+            name,
+            u.get("email") or "",
+        )
+        await db.execute(
+            """INSERT INTO user_changes (user_id, email, kind, old_value, new_value, actor, ip)
+               VALUES ($1, $2, 'nickname', $3, $4, 'user', $5)""",
+            uid,
+            u.get("email") or "",
+            old,
+            name,
+            (request.headers.get("cf-connecting-ip") or request.client.host if request.client else "")[:64],
+        )
+    except Exception as exc:  # noqa: BLE001
+        log.warning("nickname log failed: %s", exc)
+    return {"ok": True, "name": name, "old": old}
+
+
+def _norm_new_code(raw: str) -> str:
+    """把用户输入的新登录码归一成和登录时同一口径（大写；10 位自动补中间横线）。"""
+    s = "".join(ch for ch in str(raw or "").upper() if ch.isalnum())
+    if len(s) == 10:
+        return s[:5] + "-" + s[5:]
+    return s
+
+
+@app.post("/api/umf/me/password")
+async def me_password(request: Request, uid: str = Depends(current_user)):
+    """修改密码 = 修改登录码（后台叫邀请码）。
+
+    ★ 站点的"密码"就是邀请码：登录页只输这个码，服务端拿码换账号会话。
+      改码要做四件事，顺序不能乱：
+        ① 用同一个内部密码新建一张邀请码（LibreChat 那边的密码是随机串，
+           用户从来不知道也不该知道，所以直接沿用旧的 pw_enc）
+        ② 把该用户原有的码全部作废（含它们的二维码卡片）
+        ③ 记一条 user_changes（后台用户管理里「变更」一栏能看到）
+        ④ 返回新码给前端展示
+    """
+    body = await request.json()
+    code = _norm_new_code(str(body.get("code") or body.get("password") or ""))
+    if len(code) < 6:
+        raise HTTPException(400, "新登录码至少 6 位（字母或数字）")
+    if len(code) > 24:
+        raise HTTPException(400, "新登录码最长 24 位")
+    if not mg.ready():
+        raise HTTPException(503, "数据库暂不可用")
+    u = await asyncio.to_thread(mg.get_user, uid) or {}
+    email = u.get("email") or ""
+    cur = await _invite_of(uid, email)
+    if not cur:
+        raise HTTPException(404, "没有找到当前登录码")
+    if (cur.get("code") or "") == code:
+        raise HTTPException(400, "新登录码不能和现在的一样")
+    dup = await db.fetchrow("SELECT code, used_by FROM invites WHERE code = $1", code)
+    if dup:
+        raise HTTPException(409, "这个登录码已经被占用了，换一个")
+
+    old_codes = [
+        r["code"]
+        for r in await db.fetch(
+            """SELECT code FROM invites
+               WHERE NOT revoked AND (used_by = $1 OR ($2 <> '' AND auto_email = $2))""",
+            uid,
+            email,
+        )
+    ] or [cur["code"]]
+
+    await db.execute(
+        """INSERT INTO invites (code, nickname, nickname_now, note, created_by, expires_at,
+                                used_at, used_by, used_email, auto_email, pw_enc, revoked)
+           VALUES ($1, $2, $3, '用户自助改码', 'user', NULL, now(), $4, $5, $6, $7, false)""",
+        code,
+        cur.get("nickname") or "",
+        cur.get("nickname_now") or cur.get("nickname") or "",
+        uid,
+        email,
+        cur.get("auto_email") or email,
+        cur.get("pw_enc") or "",
+    )
+    await db.execute("UPDATE invites SET revoked = true WHERE code = ANY($1::text[])", old_codes)
+    try:
+        await db.execute(
+            "UPDATE invite_links SET revoked = true WHERE code = ANY($1::text[])", old_codes
+        )
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        await db.execute(
+            """INSERT INTO user_changes (user_id, email, kind, old_value, new_value, actor, ip)
+               VALUES ($1, $2, 'password', $3, $4, 'user', $5)""",
+            uid,
+            email,
+            cur.get("code") or "",
+            code,
+            (request.headers.get("cf-connecting-ip") or request.client.host if request.client else "")[:64],
+        )
+    except Exception as exc:  # noqa: BLE001
+        log.warning("password change log failed: %s", exc)
+    return {"ok": True, "code": code, "old": cur.get("code") or ""}
+
+
+@app.post("/api/umf/me/pwd-remind")
+async def me_pwd_remind(request: Request, uid: str = Depends(current_user)):
+    """首次登录改码提醒点「稍后」：24 小时后再提醒。"""
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        body = {}
+    hours = 24 if not body.get("never") else 24 * 30
+    await db.execute(
+        """INSERT INTO user_meta (user_id, pwd_snooze_until, updated_at)
+           VALUES ($1, now() + ($2 || ' hours')::interval, now())
+           ON CONFLICT (user_id) DO UPDATE
+             SET pwd_snooze_until = EXCLUDED.pwd_snooze_until, updated_at = now()""",
+        uid,
+        str(int(hours)),
+    )
+    return {"ok": True}
+
+
+@app.get("/api/umf/convos/vendors")
+async def convo_vendors(uid: str = Depends(current_user)):
+    """侧栏会话列表 → 每个会话最后一次对话的厂商图标。"""
+    if not mg.ready():
+        return {"items": []}
+    items = await asyncio.to_thread(mg.convo_vendors, uid, 300)
+    return {"items": items}
+
+
+@app.get("/api/umf/messages/unread")
+async def unread_messages(uid: str = Depends(current_user)):
+    rows = await db.fetch(
+        """SELECT id, body, created_by, created_at FROM user_messages
+           WHERE user_id = $1 AND read_at IS NULL ORDER BY created_at ASC LIMIT 10""",
+        uid,
+    )
+    return {"messages": [dict(r) for r in rows]}
+
+
+@app.post("/api/umf/messages/{mid}/read")
+async def read_message(mid: int, uid: str = Depends(current_user)):
+    await db.execute(
+        "UPDATE user_messages SET read_at = now() WHERE id = $1 AND user_id = $2", mid, uid
+    )
+    return {"ok": True}
+
+
+@app.get("/api/umf/stats")
+async def umf_stats(scope: str = "me", uid: str = Depends(current_user)):
+    """主站数据板块：scope=me | all | <用户id>。"""
+    target: Optional[str]
+    if scope == "all":
+        target = None
+    elif scope in ("", "me"):
+        target = uid
+    else:
+        target = scope.strip()
+    data = await asyncio.to_thread(stats.overview, target)
+    if scope == "all" or scope not in ("", "me"):
+        # 主站选择器：全体用户 / 某个人
+        data["scope_options"] = [
+            {"id": p["id"], "name": p["name"], "email": p["email"]}
+            for p in await asyncio.to_thread(mg.list_users, 300, "")
+        ] if mg.ready() else []
+    return data
+
+
+# ---------------------------------------------------------------- 大文件分片上传
+
+UPLOAD_DIR = Path(settings.avatar_dir).parent / "uploads"
+try:
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+except Exception:  # noqa: BLE001
+    pass
+
+UPLOAD_CHUNK = 8 * 1024 * 1024
+UPLOAD_MAX = 4 * 1024 * 1024 * 1024  # 4GB
+
+
+def _upload_meta(up_id: str, uid: str) -> dict[str, Any]:
+    if not re.fullmatch(r"[0-9a-f]{32}", up_id or ""):
+        raise HTTPException(404, "上传不存在")
+    meta_path = UPLOAD_DIR / f"{up_id}.json"
+    if not meta_path.exists():
+        raise HTTPException(404, "上传不存在或已过期")
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(500, "上传记录损坏") from exc
+    if meta.get("uid") != uid:
+        raise HTTPException(404, "上传不存在或已过期")
+    return meta
+
+
+@app.post("/api/umf/history/upload/init")
+async def upload_init(request: Request, uid: str = Depends(current_user)):
+    body = await request.json()
+    filename = str(body.get("filename") or "upload.bin")[:200]
+    size = int(body.get("size") or 0)
+    if size <= 0:
+        raise HTTPException(400, "文件是空的")
+    if size > UPLOAD_MAX:
+        raise HTTPException(413, "文件太大（上限 4GB）")
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    up_id = uuid.uuid4().hex
+    (UPLOAD_DIR / f"{up_id}.part").write_bytes(b"")
+    (UPLOAD_DIR / f"{up_id}.json").write_text(
+        json.dumps(
+            {"id": up_id, "uid": uid, "filename": filename, "size": size, "received": 0},
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    return {"id": up_id, "chunk_size": UPLOAD_CHUNK, "size": size}
+
+
+@app.put("/api/umf/history/upload/{up_id}/chunk")
+async def upload_chunk(up_id: str, request: Request, offset: int = 0, uid: str = Depends(current_user)):
+    meta = _upload_meta(up_id, uid)
+    part = UPLOAD_DIR / f"{up_id}.part"
+    cur = part.stat().st_size if part.exists() else 0
+    if offset != cur:
+        return JSONResponse({"ok": False, "received": cur, "detail": "offset 不连续"}, status_code=409)
+    got = 0
+    with open(part, "ab") as fh:
+        async for b in request.stream():
+            if not b:
+                continue
+            fh.write(b)
+            got += len(b)
+            if cur + got > meta["size"]:
+                fh.close()
+                raise HTTPException(413, "上传内容超过了声明的文件大小")
+    meta["received"] = cur + got
+    (UPLOAD_DIR / f"{up_id}.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+    return {"ok": True, "received": meta["received"], "size": meta["size"]}
+
+
+@app.delete("/api/umf/history/upload/{up_id}")
+async def upload_abort(up_id: str, uid: str = Depends(current_user)):
+    _upload_meta(up_id, uid)
+    for suffix in (".part", ".json"):
+        try:
+            (UPLOAD_DIR / f"{up_id}{suffix}").unlink()
+        except Exception:  # noqa: BLE001
+            pass
+    return {"ok": True}
+
+
+@app.post("/api/umf/history/upload/{up_id}/finish")
+async def upload_finish(
+    up_id: str,
+    request: Request,
+    dry_run: int = 1,
+    resync: int = 0,
+    uid: str = Depends(current_user),
+):
+    """分片传完 → 流式解析 → 与单个文件上传同一套 dry_run/写库逻辑。"""
+    meta = _upload_meta(up_id, uid)
+    part = UPLOAD_DIR / f"{up_id}.part"
+    cur = part.stat().st_size if part.exists() else 0
+    if cur != meta["size"]:
+        raise HTTPException(400, f"文件还没传完（{cur}/{meta['size']}）")
+    filename = meta["filename"]
+
+    try:
+        platform, convs = await asyncio.to_thread(importers.collect_file, str(part), filename)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        log.exception("collect_file failed")
+        raise HTTPException(500, f"解析失败：{exc}") from exc
+
+    if not convs:
+        raise HTTPException(400, "备份里没有可导入的对话")
+
+    total_msgs = sum(len(c.get("messages") or []) for c in convs)
+    preview = [
+        {
+            "title": c.get("title"),
+            "messages": len(c.get("messages") or []),
+            "created": c.get("created"),
+            "first": ((c.get("messages") or [{}])[0].get("text") or "")[:120],
+        }
+        for c in convs[:15]
+    ]
+    info = {"platform": platform, "conversations": len(convs), "messages": total_msgs, "file": filename}
+
+    if dry_run:
+        return {"dry_run": True, "stats": info, "preview": preview}
+
+    batch = uuid.uuid4().hex[:12]
+    if not mg.ready():
+        raise HTTPException(503, "后台未连上数据库，暂时不能写入历史对话")
+    try:
+        result = await asyncio.to_thread(
+            importer_mongo.write_conversations,
+            uid,
+            convs,
+            platform=platform,
+            batch=batch,
+            source=filename,
+            resync=bool(resync),
+        )
+    except RuntimeError as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+    await db.execute(
+        """INSERT INTO import_batches (id, user_id, platform, file_name, status, stats)
+             VALUES ($1,$2,$3,$4,'done',$5::jsonb)
+           ON CONFLICT (id) DO NOTHING""",
+        batch,
+        uid,
+        platform,
+        filename,
+        json.dumps({**info, **result, "kind": "history"}, ensure_ascii=False),
+    )
+    # 落库成功才删临时文件；dry_run 保留，用户确认后还要再跑一次 finish
+    for suffix in (".part", ".json"):
+        try:
+            (UPLOAD_DIR / f"{up_id}{suffix}").unlink()
+        except Exception:  # noqa: BLE001
+            pass
+    return {"dry_run": False, "batch": batch, "stats": info, "result": result}

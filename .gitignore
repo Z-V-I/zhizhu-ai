@@ -20,3 +20,9 @@ deploy/.agent-import.json
 vendor/
 backups/
 *.tar.gz
+
+# 逆向参考用的上游前端产物（版权归 LibreChat，不入库）
+docs/lc-assets/
+
+# iconfont 合集元数据（仅选图标时参考）
+docs/iconfont55031.json
