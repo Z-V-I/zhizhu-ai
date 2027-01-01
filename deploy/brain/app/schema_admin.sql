@@ -205,3 +205,23 @@ CREATE TABLE IF NOT EXISTS user_meta (
 
 -- 邀请码上的「当前昵称」（原始昵称仍在 nickname 列，注册后不改）
 ALTER TABLE invites ADD COLUMN IF NOT EXISTS nickname_now TEXT NOT NULL DEFAULT '';
+
+-- 网关逐轮 token 流水（2026-12）：/v1/chat/completions 每完成一轮写入一条。
+--   输入/输出取自上游响应的 usage（流式取最后一个带 usage 的 SSE 块），
+--   是"这一轮真实发给模型的输入 + 这一轮真实生成的输出"，不是消息本身长度。
+--   聊天记录里 LibreChat 也会把同一份用量写进 messages.metadata.usage，
+--   统计以后者为主；这张表是网关侧的原始流水账，便于核对/审计。
+CREATE TABLE IF NOT EXISTS token_usage (
+    id                BIGSERIAL PRIMARY KEY,
+    user_id           TEXT NOT NULL DEFAULT '',
+    conversation_id   TEXT NOT NULL DEFAULT '',
+    model             TEXT NOT NULL DEFAULT '',
+    prompt_tokens     INT NOT NULL DEFAULT 0,
+    completion_tokens INT NOT NULL DEFAULT 0,
+    total_tokens      INT NOT NULL DEFAULT 0,
+    cache_read        INT NOT NULL DEFAULT 0,
+    stream            BOOLEAN NOT NULL DEFAULT false,
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_token_usage_uid ON token_usage (user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_token_usage_conv ON token_usage (conversation_id);

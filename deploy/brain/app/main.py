@@ -183,6 +183,31 @@ async def current_user(
         raise HTTPException(403, "这个账号已被停用")
     return uid
 
+async def current_user_live(request: Request, uid: str = Depends(current_user)) -> str:
+    """current_user 的加强版：再确认浏览器里的 refreshToken 会话还活着。
+
+    为什么需要：access token 是自包含 JWT，退出登录 / 被踢 / 会话过期之后，
+    最多还能凭签名用 15 分钟（前端还会缓存 10 分钟）。改登录码、改昵称、读
+    账户提醒这类"账户安全"接口不能只认 access token —— 否则一个已经退出登录
+    的页面/标签页仍然能把登录码改掉。这里顺带核对 refreshToken 是否属于同一个人。
+    """
+    if not mg.ready():
+        return uid
+    rt = request.cookies.get("refreshToken") or ""
+    if not rt:
+        raise HTTPException(401, "未登录或登录已失效")
+    info = await asyncio.to_thread(mg.session_info, rt)
+    if not info:
+        raise HTTPException(401, "登录已失效，请重新登录")
+    exp = info.get("expiration")
+    if isinstance(exp, datetime):
+        e = exp if exp.tzinfo else exp.replace(tzinfo=timezone.utc)
+        if e < datetime.now(timezone.utc):
+            raise HTTPException(401, "登录已失效，请重新登录")
+    if str(info.get("user_id") or "") != str(uid):
+        raise HTTPException(401, "登录已失效，请重新登录")
+    return uid
+
 # ------------------------------------------------------------------ 对话主链路
 
 async def extract_and_store(user_id: str, agent_id: Optional[str], user_text: str, reply: str) -> None:
@@ -394,6 +419,46 @@ async def list_models():
     return JSONResponse(content=await providers.catalog())
 
 
+def _usage_nums(usage: Any) -> tuple[int, int, int, int]:
+    """从上游响应的 usage 里取 (输入, 输出, 总计, 缓存命中)，兼容 OpenAI 口径。"""
+    if not isinstance(usage, dict):
+        return 0, 0, 0, 0
+    try:
+        pin = int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
+        pout = int(usage.get("completion_tokens") or usage.get("output_tokens") or 0)
+        total = int(usage.get("total_tokens") or (pin + pout))
+        cd = usage.get("prompt_tokens_details")
+        cache_read = int(usage.get("cache_read_input_tokens") or (cd.get("cached_tokens") if isinstance(cd, dict) else 0) or 0)
+        return pin, pout, total, cache_read
+    except Exception:  # noqa: BLE001
+        return 0, 0, 0, 0
+
+
+async def _record_token_usage(user_id: Optional[str], conv_id: Optional[str], model: str, usage: Any, stream: bool) -> None:
+    """网关逐轮 token 流水：一轮对话 = 一条记录（输入 + 输出）。"""
+    if not user_id:
+        return
+    pin, pout, total, cache_read = _usage_nums(usage)
+    if pin <= 0 and pout <= 0:
+        return
+    try:
+        await db.execute(
+            """INSERT INTO token_usage
+                   (user_id, conversation_id, model, prompt_tokens, completion_tokens, total_tokens, cache_read, stream)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8)""",
+            str(user_id),
+            str(conv_id or ""),
+            str(model or ""),
+            pin,
+            pout,
+            total,
+            cache_read,
+            bool(stream),
+        )
+    except Exception as exc:  # noqa: BLE001
+        log.debug("token usage ledger skipped: %s", exc)
+
+
 @app.post("/v1/chat/completions")
 async def chat_completions(
     request: Request,
@@ -494,6 +559,9 @@ async def chat_completions(
                 if user_id:
                     reply = ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
                     asyncio.create_task(extract_and_store(user_id, x_umf_agent, user_text, reply))
+                    asyncio.create_task(
+                        _record_token_usage(user_id, x_umf_conv, str(body.get("model") or model), data.get("usage"), False)
+                    )
                 return JSONResponse(content=data, status_code=200, headers=resp_headers)
             last_status, last_detail = r.status_code, r.text[:300]
             log.warning("upstream %s -> %s: %s", url, r.status_code, last_detail)
@@ -506,6 +574,7 @@ async def chat_completions(
     async def relay():
         chunks: list[bytes] = []
         err = "no upstream attempt"
+        usage_seen: Any = None
         try:
             for url, headers, payload in plan:
                 try:
@@ -531,6 +600,15 @@ async def chat_completions(
                             fixed = _fix_sse_line(line)
                             if fixed is not None:
                                 pending.append(fixed)
+                                # 上游在最后一个 SSE 块里带 usage（LibreChat 也靠它写
+                                # metadata.usage）；顺手留一份给网关流水账。
+                                if fixed.startswith("data: ") and '"usage"' in fixed:
+                                    try:
+                                        _o = json.loads(fixed[6:])
+                                        if isinstance(_o, dict) and isinstance(_o.get("usage"), dict):
+                                            usage_seen = _o["usage"]
+                                    except Exception:  # noqa: BLE001
+                                        pass
                         if pending:
                             block = ("\n".join(pending) + "\n\n").encode()
                             chunks.append(block)
@@ -552,6 +630,10 @@ async def chat_completions(
             if user_id and chunks:
                 reply = _sse_text(chunks)
                 asyncio.create_task(extract_and_store(user_id, x_umf_agent, user_text, reply))
+            if user_id and usage_seen:
+                asyncio.create_task(
+                    _record_token_usage(user_id, x_umf_conv, str(body.get("model") or model), usage_seen, True)
+                )
 
     return StreamingResponse(
         relay(),
@@ -1468,7 +1550,7 @@ async def _invite_of(uid: str, email: str) -> Optional[dict[str, Any]]:
 
 
 @app.get("/api/umf/me/meta")
-async def me_meta(uid: str = Depends(current_user)):
+async def me_meta(uid: str = Depends(current_user_live)):
     """账户设置页要的：当前昵称、原始昵称、当前登录码、是否该提醒改码。"""
     u = (await asyncio.to_thread(mg.get_user, uid)) if mg.ready() else None
     u = u or {}
@@ -1482,13 +1564,10 @@ async def me_meta(uid: str = Depends(current_user)):
             "SELECT count(*) AS n FROM user_changes WHERE user_id = $1 AND kind = 'password'", uid
         )
         pwd_changed = bool(n and n["n"])
+        # 改码提醒只主动弹一次（初次登录）。只要 user_meta 里有过记录（点了
+        # 「暂不修改」或曾弹出过），就永远不再主动弹；想改只能自己去设置里改。
         snooze = await db.fetchrow("SELECT pwd_snooze_until FROM user_meta WHERE user_id = $1", uid)
-        now = datetime.now(timezone.utc)
-        ask = (not pwd_changed) and (
-            not snooze
-            or not snooze["pwd_snooze_until"]
-            or snooze["pwd_snooze_until"].astimezone(timezone.utc) < now
-        )
+        ask = (not pwd_changed) and (snooze is None)
         ttl_row = await db.fetchrow("SELECT ttl_seconds, updated_at FROM session_ttl WHERE user_id = $1", uid)
     except Exception as exc:  # noqa: BLE001
         log.debug("meta lookup failed: %s", exc)
@@ -1505,7 +1584,7 @@ async def me_meta(uid: str = Depends(current_user)):
 
 
 @app.post("/api/umf/me/nickname")
-async def me_nickname(request: Request, uid: str = Depends(current_user)):
+async def me_nickname(request: Request, uid: str = Depends(current_user_live)):
     body = await request.json()
     name = str(body.get("name") or "").strip()
     if len(name) < 3:
@@ -1551,7 +1630,7 @@ def _norm_new_code(raw: str) -> str:
 
 
 @app.post("/api/umf/me/password")
-async def me_password(request: Request, uid: str = Depends(current_user)):
+async def me_password(request: Request, uid: str = Depends(current_user_live)):
     """修改密码 = 修改登录码（后台叫邀请码）。
 
     ★ 站点的"密码"就是邀请码：登录页只输这个码，服务端拿码换账号会话。
@@ -1626,20 +1705,14 @@ async def me_password(request: Request, uid: str = Depends(current_user)):
 
 
 @app.post("/api/umf/me/pwd-remind")
-async def me_pwd_remind(request: Request, uid: str = Depends(current_user)):
-    """首次登录改码提醒点「稍后」：24 小时后再提醒。"""
-    try:
-        body = await request.json()
-    except Exception:  # noqa: BLE001
-        body = {}
-    hours = 24 if not body.get("never") else 24 * 30
+async def me_pwd_remind(request: Request, uid: str = Depends(current_user_live)):
+    """首次登录的改码提醒只主动弹一次：用户看过（无论点更换还是暂不修改）就永久不再主动弹。"""
     await db.execute(
         """INSERT INTO user_meta (user_id, pwd_snooze_until, updated_at)
-           VALUES ($1, now() + ($2 || ' hours')::interval, now())
+           VALUES ($1, now() + interval '100 years', now())
            ON CONFLICT (user_id) DO UPDATE
              SET pwd_snooze_until = EXCLUDED.pwd_snooze_until, updated_at = now()""",
         uid,
-        str(int(hours)),
     )
     return {"ok": True}
 
@@ -1672,22 +1745,13 @@ async def read_message(mid: int, uid: str = Depends(current_user)):
 
 
 @app.get("/api/umf/stats")
-async def umf_stats(scope: str = "me", uid: str = Depends(current_user)):
-    """主站数据板块：scope=me | all | <用户id>。"""
-    target: Optional[str]
-    if scope == "all":
-        target = None
-    elif scope in ("", "me"):
-        target = uid
-    else:
-        target = scope.strip()
-    data = await asyncio.to_thread(stats.overview, target)
-    if scope == "all" or scope not in ("", "me"):
-        # 主站选择器：全体用户 / 某个人
-        data["scope_options"] = [
-            {"id": p["id"], "name": p["name"], "email": p["email"]}
-            for p in await asyncio.to_thread(mg.list_users, 300, "")
-        ] if mg.ready() else []
+async def umf_stats(source: str = "all", uid: str = Depends(current_user)):
+    """主站数据统计：普通用户永远只能看自己的，忽略任何 scope / uid 参数。
+
+    只有后台 /api/ops/stats 能看全体与任意个体（那里走管理员会话鉴权）。
+    """
+    data = await asyncio.to_thread(stats.overview, uid, 365, source)
+    data.pop("scope_options", None)
     return data
 
 

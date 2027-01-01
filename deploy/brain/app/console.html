@@ -556,7 +556,7 @@
 
   // ---------------- 基础设施 ----------------
   var TOKEN_KEY = 'umf:ops';
-  var state = { view: 'dashboard', me: null, users: [], invites: [], currentUser: null };
+  var state = { view: 'dashboard', me: null, users: [], invites: [], currentUser: null, statsSource: 'all' };
 
   function $(s, r) { return (r || document).querySelector(s); }
   function $$(s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); }
@@ -2383,12 +2383,18 @@
     statCharts = [];
   }
   function chartTheme() {
+    var dark = document.documentElement.classList.contains('dark');
     return {
       fg: cssVar('--foreground'),
       muted: cssVar('--muted-foreground'),
       border: cssVar('--border'),
       card: cssVar('--card'),
       primary: cssVar('--primary'),
+      /* 热力图色带：显式橙色值（ECharts 不认 color-mix()/oklch() 这类 CSS 函数，
+         以前直接塞 CSS 变量导致整张图渲染成全黑）。暗色由深棕橙→亮橙，亮色由浅橙→深橙。 */
+      heat: dark
+        ? ['#3b2415', '#7c2d12', '#c2410c', '#ea580c', '#f97316', '#fdba74']
+        : ['#ffedd5', '#fed7aa', '#fdba74', '#fb923c', '#f97316', '#c2410c'],
       palette: ['#2f9e74', '#3b82f6', '#f59e0b', '#ef4444', '#8b5cf6', '#10b981', '#ec4899', '#14b8a6', '#eab308', '#6366f1', '#f97316', '#84cc16']
     };
   }
@@ -2407,7 +2413,13 @@
     return String(n);
   }
   function viewStats() {
-    return api('/api/ops/stats' + (state.statsUid ? '?uid=' + encodeURIComponent(state.statsUid) : '')).then(function (d) {
+    var src = state.statsSource || 'all';
+    var q = [];
+    if (state.statsUid) q.push('uid=' + encodeURIComponent(state.statsUid));
+    q.push('source=' + encodeURIComponent(src));
+    return api('/api/ops/stats?' + q.join('&')).then(function (d) {
+      /* 用户已经点了别的导航：异步返回后绝不能把统计页再糊回去 */
+      if (state.view !== 'stats') return;
       if (d.ok === false) {
         $('#page').innerHTML = '<div class="card"><div class="empty">' + esc(d.hint || '统计暂不可用') + '</div></div>';
         return;
@@ -2418,22 +2430,34 @@
         opts.map(function (u) {
           return '<option value="' + esc(u.id) + '"' + (state.statsUid === u.id ? ' selected' : '') + '>' + esc(u.name || u.email) + '</option>';
         }).join('') + '</select>';
+      var SRC_TABS = [['all', '全部聊天记录'], ['site', '在本网站消费的聊天'], ['import', '历史聊天记录']];
+      var srcTabs = '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">' +
+        SRC_TABS.map(function (x) {
+          return '<button type="button" class="btn sm' + (src === x[0] ? '' : ' outline') + '" data-stat-src="' + x[0] + '">' + x[1] + '</button>';
+        }).join('') + '</div>';
 
       var modelRows = (d.models || []).map(function (m) {
-        return '<tr><td><span class="legend-dot" style="background:' + (m.icon ? 'currentColor' : 'currentColor') + '"></span>' +
+        return '<tr><td>' +
           (m.icon ? '<img src="/umf-ui/icons/' + esc(m.icon) + '.svg" width="16" height="16" style="vertical-align:-3px;margin-right:6px" onerror="this.style.display=\'none\'" />' : '') +
           esc(m.label || m.model) + ' <span class="hint">' + esc(m.model) + '</span></td>' +
           '<td>' + (m.messages || 0) + '</td>' +
-          '<td>' + fmtTok(m.tokens) + '</td>' +
+          '<td title="输入 ' + fmtTok(m.prompt) + ' / 输出 ' + fmtTok(m.completion) + '">' + fmtTok(m.tokens) + '</td>' +
           '<td>¥' + (m.price_in || 0) + ' / ¥' + (m.price_out || 0) + '</td>' +
           '<td>¥' + Number(m.cost || 0).toFixed(2) + '</td></tr>';
       }).join('');
 
+      var srcTxt = src === 'import'
+        ? '历史聊天记录（导入）：没有逐轮用量，按「每轮之前全部消息估算 token 之和」作输入 + 本条回复估算作输出，逐轮相加'
+        : src === 'site'
+          ? '在本网站消费的聊天：站内每一轮的输入 / 输出 token 均为网关回传的真实用量'
+          : '全部聊天记录：站内按逐轮真实用量，历史导入按逐轮估算';
+      var sc = d.sources || {};
+
       $('#page').innerHTML =
         '<div class="card">' +
           '<div class="card-h"><div><div class="card-t">用量总览</div>' +
-            '<div class="card-d">数据来自站内对话记录；「等比价格」= 按各模型实际 token 用量折算成钱（不是套餐价）</div></div>' +
-            '<div class="spacer"></div>' + sel +
+            '<div class="card-d">' + esc(srcTxt) + '；「等比价格」= 按各模型实际 token 用量折算成钱（不是套餐价）</div></div>' +
+            '<div class="spacer"></div>' + srcTabs + sel +
           '</div>' +
           '<div class="grid-4">' +
             statCard('对话数', d.conversations || 0) +
@@ -2441,15 +2465,18 @@
             statCard('Token 用量', fmtTok(d.tokens)) +
             statCard('等比价格', '¥' + Number(d.cost || 0).toFixed(2)) +
           '</div>' +
+          '<div class="card-d" style="margin-top:10px">输入 ' + fmtTok(d.prompt) + ' · 输出 ' + fmtTok(d.completion) +
+            '　|　全部 ' + fmtTok((sc.all || {}).tokens) + ' · 本站 ' + fmtTok((sc.site || {}).tokens) +
+            ' · 历史导入 ' + fmtTok((sc['import'] || {}).tokens) + '</div>' +
         '</div>' +
         '<div class="grid-2" style="margin-top:14px">' +
           '<div class="card"><div class="card-t">每日 usage 热力图</div><div class="card-d">按自然日统计（北京时间），颜色越深用得越多</div><div id="ch-cal" class="chart"></div></div>' +
           '<div class="card"><div class="card-t">使用时间热力图</div><div class="card-d">哪天的哪个时段最常用（横轴 0–23 时）</div><div id="ch-hour" class="chart"></div></div>' +
         '</div>' +
         '<div class="grid-2" style="margin-top:14px">' +
-          '<div class="card"><div class="card-t">Token 用量的模型分布</div><div class="card-d">按 token 占比</div><div id="ch-pie" class="chart"></div></div>' +
-          '<div class="card"><div class="card-t">模型用量与单价</div><div class="card-d">单价单位：元 / 百万 token</div>' +
-            (modelRows ? '<table class="tb"><thead><tr><th>模型</th><th>消息</th><th>Tokens</th><th>输入 / 输出</th><th>折算</th></tr></thead><tbody>' + modelRows + '</tbody></table>'
+          '<div class="card"><div class="card-t">Token 用量的模型分布</div><div class="card-d">按 token 占比（导入记录按上传文件的来源平台归属厂商）</div><div id="ch-pie" class="chart"></div></div>' +
+          '<div class="card"><div class="card-t">模型用量与单价</div><div class="card-d">单价单位：元 / 百万 token（输入 / 输出）；历史导入按同厂商模型卡等价折算</div>' +
+            (modelRows ? '<table class="tb"><thead><tr><th>模型</th><th>消息</th><th>Tokens</th><th>单价 输入 / 输出</th><th>折算</th></tr></thead><tbody>' + modelRows + '</tbody></table>'
                        : '<div class="empty">还没有用量记录</div>') +
           '</div>' +
         '</div>';
@@ -2457,6 +2484,14 @@
       $('#stat-uid').addEventListener('change', function () {
         state.statsUid = this.value || '';
         render();
+      });
+      $$('[data-stat-src]').forEach(function (b) {
+        b.addEventListener('click', function () {
+          var v = b.getAttribute('data-stat-src') || 'all';
+          if (v === state.statsSource) return;
+          state.statsSource = v;
+          render();
+        });
       });
       state.statsCache = d;
       try { drawStatCharts(d); } catch (e) { /* 图表失败不影响页面 */ }
@@ -2481,7 +2516,7 @@
       tooltip: { formatter: function (p) { return p.value[0] + '<br>' + p.value[1] + ' 条消息 · ' + fmtTok(p.value[2]) + ' tokens'; } },
       visualMap: {
         min: 0, max: maxV, orient: 'horizontal', left: 'center', bottom: 0, calculable: false,
-        inRange: { color: ['color-mix(in oklch, ' + t.primary + ' 12%, transparent)', t.primary] },
+        inRange: { color: t.heat },
         textStyle: { color: t.muted, fontSize: 11 }
       },
       calendar: {
@@ -2519,7 +2554,7 @@
       },
       visualMap: {
         min: 0, max: hMax, orient: 'horizontal', left: 'center', bottom: 0, calculable: false,
-        inRange: { color: ['color-mix(in oklch, ' + t.primary + ' 10%, transparent)', t.primary] },
+        inRange: { color: t.heat },
         textStyle: { color: t.muted, fontSize: 11 }
       },
       series: [{ type: 'heatmap', data: hData }]

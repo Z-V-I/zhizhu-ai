@@ -1,4 +1,3 @@
-
   /* ================================================================
    * 13. 主站增强（2026-12）
    * ----------------------------------------------------------------
@@ -15,7 +14,7 @@
    * ================================================================ */
 
   var UMF_VENDORS = ['deepseek', 'claude', 'openai', 'gemini', 'grok', 'qwen', 'zhipu',
-    'kimi', 'hunyuan', 'minimax', 'xiaomi', 'openrouter'];
+    'kimi', 'hunyuan', 'minimax', 'xiaomi', 'openrouter', 'doubao'];
 
   /* 数据统计图标：iconfont 合集 cid=55031「询价列表」（四宫格看板形），和后台同一个图标 */
   var UMF_STATS_SVG =
@@ -30,7 +29,7 @@
     tok: '', tokAt: 0,
     vendors: {}, vByTitle: {},
     meta: null,
-    statsOpen: false, statsBox: null, statsScope: 'all', statsData: null,
+    statsOpen: false, statsBox: null, statsSrc: 'all', statsData: null,
     charts: [], chartThemeSig: '',
     echartsP: null,
     ttlOpen: false, acctBusy: false
@@ -107,6 +106,9 @@
       '#umf-stats .ums-tbl img{width:16px;height:16px;vertical-align:-3px;margin-right:6px}',
       '#umf-stats .ums-tbl .muted{color:rgb(var(--text-tertiary,153 150 150));font-size:12px}',
       '#umf-stats .ums-scope{width:auto;min-width:140px;max-width:200px;height:32px;padding:0 10px;font-size:13px}',
+      '#umf-stats .ums-seg{display:flex;align-items:center;gap:4px;flex-wrap:wrap}',
+      '#umf-stats .ums-seg .um-btn{height:30px;padding:0 10px;font-size:12.5px;border-radius:999px;white-space:nowrap}',
+      '#umf-stats .ums-seg .um-btn.on{background:rgb(var(--surface-tertiary,47 47 47));border-color:rgb(var(--text-primary,236 236 236))}',
       '#umf-stats .ums-empty{padding:24px 0;text-align:center;color:rgb(var(--text-tertiary,153 150 150));font-size:13px}',
 
       /* ---- 通用弹窗 ---- */
@@ -128,20 +130,20 @@
       '.umf-ttl .um-btn{flex:1 1 28%;height:38px}',
       '.umf-ttl .um-btn.on{border-color:rgb(var(--text-primary,236 236 236))}',
 
-      /* ---- 只读模式小条（左下角，不挡顶部工具栏） ---- */
-      '#umf-ro-pill{position:fixed;left:14px;bottom:14px;z-index:1500;display:flex;align-items:center;gap:10px;',
-      '  max-width:calc(100vw - 28px);box-sizing:border-box;padding:7px 8px 7px 14px;border-radius:999px;',
+      /* ---- 只读模式小胶囊（右下角，固定定位自适应，不挡顶部工具栏） ---- */
+      '#umf-ro-pill{position:fixed;right:14px;bottom:14px;left:auto;z-index:1500;display:flex;align-items:center;gap:8px;',
+      '  max-width:calc(100vw - 28px);box-sizing:border-box;padding:6px 8px 6px 13px;border-radius:999px;',
       '  background:rgb(var(--surface-tertiary,47 47 47));border:1px solid rgb(var(--border-medium,66 66 66));',
-      '  color:rgb(var(--text-primary,236 236 236));font-size:12.5px;box-shadow:0 6px 20px rgba(0,0,0,.35)}',
-      '#umf-ro-pill .um-btn{height:26px;padding:0 10px;font-size:12px;border-radius:999px}',
+      '  color:rgb(var(--text-primary,236 236 236));font-size:12.5px;white-space:nowrap;box-shadow:0 6px 20px rgba(0,0,0,.35)}',
+      '#umf-ro-pill .um-btn{height:26px;padding:0 12px;font-size:12px;border-radius:999px;flex:none}',
 
-      /* ---- 设置→账户页的「账户安全」小卡 ---- */
-      '#umf-acct-more{position:fixed;z-index:1100;display:none;align-items:center;gap:8px;box-sizing:border-box;',
-      '  padding:9px 12px;background:rgb(var(--surface-secondary,33 33 33));border:1px solid rgb(var(--border-light,47 47 47));',
-      '  border-radius:12px;box-shadow:0 8px 24px rgba(0,0,0,.28);font-size:13px;',
-      '  color:rgb(var(--text-primary,236 236 236))}',
-      '#umf-acct-more .umf-acct-t{font-size:12.5px;font-weight:600;margin-right:auto;white-space:nowrap}',
-      '#umf-acct-more .um-btn{height:30px;padding:0 10px;font-size:12.5px;border-radius:8px}',
+      /* ---- 设置→账户页的「账户安全」小卡（悬浮在账户内容列右上角，不再压页面底部） ---- */
+      '#umf-acct-more{position:fixed;z-index:1100;display:none;align-items:center;gap:6px;box-sizing:border-box;',
+      '  max-width:calc(100vw - 16px);padding:7px 9px 7px 12px;background:rgb(var(--surface-secondary,33 33 33));',
+      '  border:1px solid rgb(var(--border-light,47 47 47));border-radius:12px;box-shadow:0 8px 24px rgba(0,0,0,.28);',
+      '  font-size:13px;white-space:nowrap;color:rgb(var(--text-primary,236 236 236))}',
+      '#umf-acct-more .umf-acct-t{font-size:12.5px;font-weight:600;margin-right:4px}',
+      '#umf-acct-more .um-btn{height:30px;padding:0 10px;font-size:12.5px;border-radius:8px;flex:none}',
 
       /* ---- 小屏 ---- */
       '@media (max-width:768px){',
@@ -149,9 +151,13 @@
       '  #umf-stats .ums-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}',
       '  #umf-stats .ums-chart{height:220px}',
       '  #umf-stats .ums-scope{max-width:150px}',
+      '  #umf-stats .ums-seg{width:100%}',
+      '  #umf-stats .ums-seg .um-btn{flex:1 1 auto;padding:0 8px}',
+      '  #umf-ro-pill{right:10px;bottom:10px;max-width:calc(100vw - 20px)}',
       '  .umf-pop{padding:18px;border-radius:14px}',
       '  .umf-ttl .um-btn{flex:1 1 44%;height:42px;font-size:14px}',
-      '  #umf-acct-more{flex-wrap:wrap}',
+      '  #umf-acct-more{flex-wrap:wrap;justify-content:flex-end;border-radius:14px}',
+      '  #umf-acct-more .umf-acct-t{margin-right:auto}',
       '}'
     ]);
     var st = document.createElement('style');
@@ -213,7 +219,7 @@
           if (p && p.conversation && p.conversation.conversationId) return p.conversation.conversationId;
         }
       }
-    } catch (e) { /* ignore */ }
+    } catch (e) { /* fiber 拿不到就跳过 */ }
     try {
       var href = item.getAttribute ? (item.getAttribute('href') || '') : '';
       if (!href) {
@@ -233,6 +239,9 @@
         var item = items[i];
         var icon = item.querySelector('[data-testid="convo-icon"]');
         if (!icon) continue;
+        /* 会话 id 怎么拿：React 的 convo-item 上没有 href，只有 onClick，
+         * 所以顺着 fiber 往上找带 conversation 的 props（同一标题的多个会话
+         * 也能分清）；找不到再退回 href / 标题猜。 */
         var cid = umfConvoId(item) || '';
         var t = (item.textContent || '').trim();
         var v = (cid && ums.vendors[cid]) || ums.vByTitle[t] || ums.vByTitle[t.replace(/\s+/g, ' ')] || '';
@@ -304,19 +313,35 @@
     });
   }
 
-  /* 选完时长后：先看要不要提醒改码，再弹留言 */
+  /* 选完时长后：先确认登录态真的还在，再看要不要提醒改码，再弹留言 */
   function umfAfterTtl() {
-    umfApi('/api/umf/me/meta').then(function (meta) {
-      ums.meta = meta || {};
-      if (meta && meta.ask_pwd) umfAskPwd(umfAskMessages);
-      else umfAskMessages();
-    }).catch(function () { umfAskMessages(); });
+    if (isLoginPage()) return;
+    /* 必须先过登录态：以前这里直接调 /api/umf/me/meta，页面若在未登录/已退出
+     * 状态下（例如旧标签页、退出后 SPA 跳回登录页的过渡期）也会排一个 900ms
+     * 的定时器；再加上 access token 缓存 10 分钟，就会出现"还没登录就弹改码
+     * 弹窗、甚至还能改成功"。现在强制刷一次票 + 每个弹窗落地前再核一次路由。 */
+    umfTok(true).then(function () {
+      if (isLoginPage()) return null;
+      return umfApi('/api/umf/me/meta').then(function (meta) {
+        if (isLoginPage()) return;
+        ums.meta = meta || {};
+        if (meta && meta.uid && meta.ask_pwd) umfAskPwd(umfAskMessages);
+        else if (meta && meta.uid) umfAskMessages();
+      });
+    }).catch(function () { /* 未登录 / 已退出：什么都不弹 */ });
   }
 
   /* ================================================================
-   * 13.3 首次登录：修改登录码提醒
+   * 13.3 首次登录：修改登录码提醒（只主动弹一次）
    * ================================================================ */
   function umfAskPwd(after) {
+    if (isLoginPage()) return;
+    if (!ums.meta || !ums.meta.uid) return;
+    /* 弹出来就算"已提醒过"：立刻落一次记录，之后无论用户点更换还是暂不修改、
+     * 甚至直接关页面，下次登录都不再主动弹（想改只能自己去设置里改）。 */
+    umfApi('/api/umf/me/pwd-remind', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
+    }).catch(function () {});
     var html =
       '<h3>更换登录码</h3>' +
       '<p>你现在用的还是初始邀请码（后台能看到，不安全）。换成只有你自己知道的登录码，换完后原邀请码立即作废。</p>' +
@@ -324,7 +349,7 @@
       '  autocapitalize="characters" spellcheck="false" maxlength="24">' +
       '<div class="umf-err" id="umf-pwd-err"></div>' +
       '<div class="umf-actions">' +
-        '<button type="button" class="um-btn" id="umf-pwd-later">稍后提醒</button>' +
+        '<button type="button" class="um-btn" id="umf-pwd-later">暂不修改</button>' +
         '<button type="button" class="um-btn pri" id="umf-pwd-ok">更换</button>' +
       '</div>';
     var m = umfModal('umf-pwd-modal', html, { sticky: true });
@@ -338,13 +363,11 @@
       if (after) { try { after(); } catch (e) { /* ignore */ } }
     }
     m.querySelector('#umf-pwd-later').onclick = function () {
-      umfApi('/api/umf/me/pwd-remind', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
-      }).catch(function () {});
-      umfToast('好的，24 小时后再提醒');
+      umfToast('好的，需要改的话可在 设置 → 账户 里修改登录码');
       done();
     };
     function submit() {
+      if (isLoginPage() || !ums.meta || !ums.meta.uid) { err.textContent = '请先登录'; return; }
       var v = (inp.value || '').trim();
       if (v.length < 6) { err.textContent = '新登录码至少 6 位'; inp.focus(); return; }
       var btn = m.querySelector('#umf-pwd-ok');
@@ -418,8 +441,8 @@
     var el = document.createElement('div');
     el.id = 'umf-ro-pill';
     el.innerHTML =
-      '<span>只读模式：正在查看他人账户，只能浏览，不能对话或修改</span>' +
-      '<button type="button" class="um-btn" id="umf-ro-exit">退出</button>';
+      '<span>只读模式</span>' +
+      '<button type="button" class="um-btn" id="umf-ro-exit" title="退出只读模式，返回后台">退出</button>';
     document.body.appendChild(el);
     el.querySelector('#umf-ro-exit').onclick = function () {
       this.disabled = true;
@@ -437,7 +460,7 @@
    * 13.6 设置 → 账户：修改昵称 / 修改登录码
    * ----------------------------------------------------------------
    * 设置弹窗是 React 管的，不能往里插节点（见文件开头的第一铁律）。
-   * 做法：body 下挂一张小卡，按账户内容列的矩形定位在列底部，
+   * 做法：body 下挂一张小卡，按账户内容列的矩形定位在列右上角，
    * 只在「设置弹窗开着 + 账户 tab 激活」时显示。轮询对账，代价极小。
    * ================================================================ */
   function umfAcctSync() {
@@ -477,12 +500,22 @@
         '<button type="button" class="um-btn" data-umf-acct="code">修改登录码</button>';
       document.body.appendChild(card);
     }
-    var h = card.offsetHeight || 50;
-    var top = Math.min(Math.max(8, r.bottom - h - 12), window.innerHeight - h - 12);
-    card.style.left = Math.max(8, r.left + 12) + 'px';
-    card.style.top = top + 'px';
-    card.style.width = Math.max(240, r.width - 24) + 'px';
+    /* 位置：账户内容列右上角（贴着列顶，不再沉到页面底部）。
+     * 宽屏只占内容宽度自适应的小胶囊，靠右对齐不挡左侧标题/表单；
+     * 窄屏（≤768）铺满列宽并允许换行，避免溢出视口。 */
     card.style.display = 'flex';
+    var narrow = window.innerWidth <= 768;
+    var h = card.offsetHeight || 44;
+    if (narrow) {
+      card.style.width = Math.max(180, r.width - 16) + 'px';
+      card.style.left = Math.max(8, r.left + 8) + 'px';
+    } else {
+      card.style.width = 'auto';
+      var w = card.offsetWidth || 280;
+      card.style.left = Math.max(8, Math.min(r.right - w - 16, window.innerWidth - w - 12)) + 'px';
+    }
+    var top = Math.min(Math.max(8, r.top + 10), Math.max(8, window.innerHeight - h - 12));
+    card.style.top = top + 'px';
   }
 
   function umfNeedMeta() {
@@ -691,12 +724,12 @@
     box.innerHTML =
       '<div class="um-head">' +
         '<div class="um-title">数据统计</div>' +
-        '<div class="um-sub">token 用量 · 使用时间热力图 · 等比价格 · 模型分布 · 对话数</div>' +
-        '<div class="um-tabs">' +
-          '<select class="um-sel ums-scope" id="ums-scope" title="查看范围">' +
-            '<option value="all">全体用户</option>' +
-          '</select>' +
-        '</div>' +
+        '<div class="um-sub">我的 token 用量 · 使用时间热力图 · 等比价格 · 模型分布 · 对话数</div>' +
+        '<div class="um-tabs"><div class="ums-seg" id="ums-src" role="tablist">' +
+          '<button type="button" class="um-btn on" data-ums-src="all">全部聊天记录</button>' +
+          '<button type="button" class="um-btn" data-ums-src="site">在本网站消费的聊天</button>' +
+          '<button type="button" class="um-btn" data-ums-src="import">历史聊天记录</button>' +
+        '</div></div>' +
         '<button class="um-btn um-x" data-act="stats-close" title="返回对话（Esc）">关闭</button>' +
       '</div>' +
       '<div class="um-body"><div class="um-wrap" id="ums-content">' +
@@ -707,16 +740,28 @@
     ums.lastLeft = -1;
     umsSyncRect();
     ums.statsBox.addEventListener('click', function (e) {
-      var b = e.target.closest ? e.target.closest('[data-act="stats-close"]') : null;
-      if (b) hideStats();
+      if (!e.target.closest) return;
+      var b = e.target.closest('[data-act="stats-close"]');
+      if (b) { hideStats(); return; }
+      var s = e.target.closest('[data-ums-src]');
+      if (s) {
+        var v = s.getAttribute('data-ums-src') || 'all';
+        if (v === ums.statsSrc) return;
+        ums.statsSrc = v;
+        umsMarkSrc();
+        umsLoadStats();
+      }
     });
-    var sel = box.querySelector('#ums-scope');
-    if (sel) sel.onchange = function () {
-      ums.statsScope = sel.value || 'all';
-      umsLoadStats();
-    };
+    umsMarkSrc();
     umsLoadStats();
     umfVendorTag();
+  }
+
+  function umsMarkSrc() {
+    var btns = document.querySelectorAll('#ums-src [data-ums-src]');
+    for (var i = 0; i < btns.length; i++) {
+      btns[i].classList.toggle('on', btns[i].getAttribute('data-ums-src') === (ums.statsSrc || 'all'));
+    }
   }
 
   function hideStats() {
@@ -736,7 +781,7 @@
     var content = document.getElementById('ums-content');
     if (!content) return;
     content.innerHTML = '<div class="um-card"><div class="ums-empty">加载中…</div></div>';
-    umfApi('/api/umf/stats?scope=' + encodeURIComponent(ums.statsScope || 'all')).then(function (d) {
+    umfApi('/api/umf/stats?source=' + encodeURIComponent(ums.statsSrc || 'all')).then(function (d) {
       if (!d || d.ok === false) {
         content.innerHTML = '<div class="um-card"><div class="ums-empty">' +
           umfEsc((d && (d.hint || d.detail)) || '统计暂不可用') + '</div></div>';
@@ -754,22 +799,6 @@
   function umsRenderStats(d) {
     var content = document.getElementById('ums-content');
     if (!content) return;
-    var sel = document.getElementById('ums-scope');
-    if (sel && d.scope_options && d.scope_options.length) {
-      var opts = d.scope_options;
-      var cur = ums.statsScope || 'all';
-      var curUid = d.scope && d.scope !== 'all' ? d.scope : '';
-      if (curUid) cur = curUid;
-      var html = '<option value="all"' + (cur === 'all' ? ' selected' : '') + '>全体用户</option>';
-      for (var i = 0; i < opts.length; i++) {
-        var u = opts[i];
-        html += '<option value="' + umfEsc(u.id) + '"' + (cur === u.id ? ' selected' : '') + '>' +
-          umfEsc(u.name || u.email || u.id) + '</option>';
-      }
-      sel.innerHTML = html;
-      sel.value = cur;
-    }
-
     var rows = (d.models || []).map(function (m) {
       return '<tr>' +
         '<td>' + (m.icon ? '<img src="/umf-ui/icons/' + umfEsc(m.icon) + '.svg" alt="" onerror="this.style.display=\'none\'">' : '') +
@@ -781,9 +810,13 @@
       '</tr>';
     }).join('');
 
+    var srcTxt = (d.source === 'import') ? '当前：历史聊天记录（导入；没有逐轮用量，按每轮上下文估算输入 + 回复估算输出）'
+      : (d.source === 'site') ? '当前：在本网站消费的聊天（站内每一轮的真实输入 / 输出 token）'
+      : '当前：全部聊天记录（站内按逐轮真实用量，历史导入按每轮估算）';
     content.innerHTML =
       '<div class="um-card">' +
-        '<div class="um-hint" style="margin:0 0 12px">数据来自站内对话记录；<b>等比价格</b> = 按各模型实际 token 用量折算成钱（不是套餐价）。</div>' +
+        '<div class="um-hint" style="margin:0 0 12px">' + umfEsc(srcTxt) +
+        '；<b>等比价格</b> = 按各模型实际 token 用量折算成钱（不是套餐价）。</div>' +
         '<div class="ums-grid">' +
           '<div class="ums-kv"><b>' + (d.conversations || 0) + '</b><span>对话数</span></div>' +
           '<div class="ums-kv"><b>' + ((d.assistant_messages || 0) + (d.user_messages || 0)) + '</b><span>消息数</span></div>' +
@@ -987,6 +1020,14 @@
       e.stopPropagation();
       if (e.stopImmediatePropagation) e.stopImmediatePropagation();
       umfToggleStats();
+    }, true);
+
+    /* 点统计面板以外的任何地方（尤其是侧栏导航图标/其它板块）→ 关掉统计面板 */
+    document.addEventListener('pointerdown', function (e) {
+      if (!ums.statsOpen) return;
+      var t = e.target;
+      if (t && t.closest && (t.closest('#umf-stats') || t.closest('[data-umf-statsbtn]'))) return;
+      hideStats();
     }, true);
     document.addEventListener('click', function (e) {
       if (!e.target.closest) return;

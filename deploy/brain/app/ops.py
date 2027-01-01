@@ -196,7 +196,9 @@ async def list_invites(request: Request):
             r["alive"] = None
         # bound = 已经注册成账号（之后这个码就是登录码，不再受过期时间限制）
         r["bound"] = bool(r.get("used_at") and r.get("auto_email") and r.get("has_pw"))
-        r["expired"] = bool(r["expires_at"] and r["expires_at"] < datetime.now(timezone.utc))
+        # 已绑定账号的码等同登录码，过期时间不再生效（与 invite_login / qr_login 口径一致），
+        # 后台列表也不能给它打「已过期」标签。
+        r["expired"] = bool((not r["bound"]) and r["expires_at"] and r["expires_at"] < datetime.now(timezone.utc))
         # 「当前昵称」：用户在站里改过就用新的，没改过就等于原始昵称
         r["nickname_now"] = r.get("nickname_now") or r.get("nickname") or ""
     return {"invites": out}
@@ -1938,9 +1940,9 @@ async def list_messages(request: Request, limit: int = 200):
 # ---------------------------------------------------------------- 数据统计（后台）
 
 @router.get("/api/ops/stats")
-async def ops_stats(request: Request, uid: str = ""):
+async def ops_stats(request: Request, uid: str = "", source: str = "all"):
     await _me(request)
-    data = await asyncio.to_thread(stats.overview, uid.strip() or None)
+    data = await asyncio.to_thread(stats.overview, uid.strip() or None, 365, source)
     if mg.ready():
         people = await asyncio.to_thread(mg.list_users, 300, "")
         data["users"] = [

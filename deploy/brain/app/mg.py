@@ -648,46 +648,105 @@ def vendor_of(model: str) -> str:
     return ""
 
 
+# 导入平台 → 厂商图标代号（历史聊天的 model 当年统一写成 deepseek，不能拿它判厂商）
+_PLATFORM_VENDOR = {
+    "deepseek": "deepseek",
+    "gemini": "gemini",
+    "chatgpt": "openai",
+    "openai": "openai",
+    "google": "gemini",
+    "doubao": "doubao",
+    "claude": "claude",
+}
+
+
+def platform_vendor(platform: str) -> str:
+    """导入平台名 → 厂商图标代号。认不出的平台（generic / text）返回空（不覆盖原图标）。"""
+    return _PLATFORM_VENDOR.get((platform or "").strip().lower(), "")
+
+
 def convo_vendors(user_id: str, limit: int = 300) -> list[dict[str, Any]]:
     """侧栏会话列表 → 每个会话"最后一次对话用的厂商"。
 
-    判定来源两处，按可信度取：
-      1. 该会话最后一条助手消息的 model（真正回答过的那次）
-      2. 都没有才退回 conversations.model
+    判定顺序（2026-12 修）：
+      1. 该会话最后一条助手消息是站内回复 → 用它的 model 判厂商
+      2. 最后一条助手消息是导入的历史聊天 → 按 umfImportPlatform 判厂商
+         （导入器把 model 统一写成了 deepseek，直接看 model 会把 Gemini /
+          ChatGPT 的历史全画成 DeepSeek）
+      3. 连助手消息都没有才退回 conversations.model
+    混合会话（导入后又接着在站内用别的模型聊）自然落到第 1 条：最新那条
+    站内回复的厂商，正是用户说的"最新使用的那个模型"。
     """
     if not ready():
         return []
     convs = list(
         col("conversations")
-        .find({"user": user_id}, {"conversationId": 1, "title": 1, "model": 1, "updatedAt": 1})
+        .find(
+            {"user": user_id},
+            {
+                "conversationId": 1,
+                "title": 1,
+                "model": 1,
+                "updatedAt": 1,
+                "umfImport": 1,
+                "umfImportPlatform": 1,
+            },
+        )
         .sort("updatedAt", -1)
         .limit(limit)
     )
     if not convs:
         return []
     ids = [c["conversationId"] for c in convs if c.get("conversationId")]
-    last: dict[str, str] = {}
+    last: dict[str, dict[str, Any]] = {}
     try:
         for r in col("messages").aggregate(
             [
                 {"$match": {"conversationId": {"$in": ids}, "isCreatedByUser": {"$ne": True}}},
                 {"$sort": {"createdAt": -1}},
-                {"$group": {"_id": "$conversationId", "model": {"$first": "$model"}}},
+                {
+                    "$group": {
+                        "_id": "$conversationId",
+                        "model": {"$first": "$model"},
+                        "imp": {"$first": "$umfImport"},
+                        "platform": {"$first": "$umfImportPlatform"},
+                    }
+                },
             ]
         ):
-            if r.get("model"):
-                last[r["_id"]] = r["model"]
+            last[r["_id"]] = {
+                "model": r.get("model") or "",
+                "imp": bool(r.get("imp")),
+                "platform": str(r.get("platform") or ""),
+            }
     except Exception as exc:  # noqa: BLE001
         log.warning("convo last model aggregate failed: %s", exc)
     out = []
     for c in convs:
         cid = c.get("conversationId") or ""
-        model = last.get(cid) or c.get("model") or ""
+        info = last.get(cid)
+        if info:
+            if info["imp"]:
+                plat = info["platform"] or str(c.get("umfImportPlatform") or "")
+                vendor = platform_vendor(plat)
+                model = f"导入:{plat or 'text'}"
+            else:
+                model = info["model"] or c.get("model") or ""
+                vendor = vendor_of(model)
+        else:
+            # 没有助手消息：导入会话按平台，站内会话按 conversations.model
+            if c.get("umfImport"):
+                plat = str(c.get("umfImportPlatform") or "")
+                vendor = platform_vendor(plat)
+                model = f"导入:{plat or 'text'}"
+            else:
+                model = c.get("model") or ""
+                vendor = vendor_of(model)
         out.append(
             {
                 "id": cid,
                 "title": c.get("title") or "",
-                "vendor": vendor_of(model),
+                "vendor": vendor,
                 "model": model,
                 "updated_at": c.get("updatedAt"),
             }
