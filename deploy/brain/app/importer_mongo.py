@@ -287,7 +287,12 @@ def write_conversations(
             # 按文件头识别才可靠。
             files_meta: list[dict[str, Any]] = []
             for att in m.get("attachments") or []:
-                got = chat_images.save_any(user_id, att.get("name") or "file", att.get("data") or b"")
+                raw = att.get("data") or b""
+                # zip 导入时附件是延迟加载的占位对象（见 importers._LazyBlob）：
+                # 到这里才真正从压缩包里读出来，一次只驻留一个文件
+                if hasattr(raw, "load"):
+                    raw = raw.load() or b""
+                got = chat_images.save_any(user_id, att.get("name") or "file", raw)
                 if got:
                     files_meta.append(got)
                     conv_files.append(
@@ -459,7 +464,7 @@ def _parse_dt(v: Any) -> Optional[datetime]:
         return None
 
 
-def list_imported(user_id: str, limit: int = 200) -> list[dict[str, Any]]:
+def list_imported(user_id: str, limit: int = 1000) -> list[dict[str, Any]]:
     """列出已导入的对话，供页面展示/回滚。"""
     if not mg.ready():
         return []

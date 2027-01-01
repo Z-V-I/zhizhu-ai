@@ -1792,6 +1792,17 @@ async def upload_init(request: Request, uid: str = Depends(current_user)):
     if size > UPLOAD_MAX:
         raise HTTPException(413, "文件太大（上限 4GB）")
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    # 顺手清理一天前的残留分片（上传到一半关页面 / 预览后没确认导入的），免得占满磁盘
+    try:
+        cutoff = time.time() - 24 * 3600
+        for old in UPLOAD_DIR.iterdir():
+            if old.is_file() and old.suffix in (".part", ".json") and old.stat().st_mtime < cutoff:
+                try:
+                    old.unlink()
+                except Exception:  # noqa: BLE001
+                    pass
+    except Exception:  # noqa: BLE001
+        pass
     up_id = uuid.uuid4().hex
     (UPLOAD_DIR / f"{up_id}.part").write_bytes(b"")
     (UPLOAD_DIR / f"{up_id}.json").write_text(

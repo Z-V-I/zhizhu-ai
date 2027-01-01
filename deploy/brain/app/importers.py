@@ -397,13 +397,27 @@ def parse_doubao(data: Any, fallback_title: str = "") -> list[dict[str, Any]]:
 # 记录自身的日期一定以「<br> 日期 <br>」紧邻包裹的形式出现。
 # ★ 不能用"文本里出现的第一个日期"—— 提问里常粘着日志（2026-09-25T05:27:03Z INFO …），
 #   那才是第一个匹配，会把日志之后的内容全当成回答。
+# ★ 2026-12 实测：Google 导出的日期格式会跟着「账号语言 / 导出语言」变。
+#   以前只认中文「2026年4月26日 14:26:28 WIB」和 ISO 串；
+#   英文环境下变成「30 Aug 2026, 23:47:43 JST」（也有月在前面的 `Aug 30, 2026, 11:47:43 PM JST`），
+#   正则一条都匹配不上 → 整个文件 0 条记录，前端只看到
+#   「找到了 Gemini 活动记录，但里面没有提问记录」。
+#   这里把三种写法都收进来，日期本身仍必须被 <br> 紧邻包裹，
+#   才不会把提问正文里粘着的日志时间误当记录日期。
 _GE_DATE_BR = re.compile(
     r"<br\s*/?>\s*("
     r"\d{4}年\d{1,2}月\d{1,2}日\s+\d{1,2}:\d{2}:\d{2}(?:\s+[A-Z]{2,5})?"
     r"|\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?(?:\s+[A-Z]{2,5})?"
+    r"|\d{1,2}\s+[A-Za-z]{3,9}\.?\s+\d{4},?\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AP]M)?(?:\s+[A-Z]{2,5})?"
+    r"|[A-Za-z]{3,9}\.?\s+\d{1,2},?\s+\d{4},?\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AP]M)?(?:\s+[A-Z]{2,5})?"
     r")\s*<br\s*/?>",
     re.I,
 )
+
+_GE_MONTHS = {
+    "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+    "jul": 7, "aug": 8, "sep": 9, "sept": 9, "oct": 10, "nov": 11, "dec": 12,
+}
 
 _GE_LEFT_OPEN = '<div class="content-cell mdl-cell mdl-cell--6-col mdl-typography--body-1">'
 _GE_RIGHT_OPEN = (
@@ -495,7 +509,7 @@ def _ge_html_to_text(fragment: str) -> str:
 
 
 def _ge_date_to_iso(raw: str) -> str | None:
-    """`2026年4月26日 14:26:28 WIB` / ISO 串 → UTC ISO。
+    """`2026年4月26日 14:26:28 WIB` / `30 Aug 2026, 23:47:43 JST` / ISO 串 → UTC ISO。
 
     必须换算：不换算的话导入后侧边栏排序会差几个小时，跨时区对话顺序会乱。
     """
@@ -507,6 +521,12 @@ def _ge_date_to_iso(raw: str) -> str | None:
     if m:
         tz_name = m.group(1)
         raw = raw[: m.start()].strip()
+    meridiem = ""
+    if tz_name in ("AM", "PM"):
+        # `… 11:47:43 PM` 的 PM 不是时区
+        meridiem = tz_name
+        tz_name = ""
+        raw = raw + " " + meridiem
     off = _GE_TZ.get(tz_name, 0)
 
     dt = None
@@ -519,6 +539,32 @@ def _ge_date_to_iso(raw: str) -> str | None:
         if mi:
             y, mo, d, hh, mm, ss = (int(x) for x in mi.groups())
             dt = datetime(y, mo, d, hh, mm, ss, tzinfo=timezone.utc)
+    if dt is None:
+        # 英文月份写法：`30 Aug 2026, 23:47:43` / `Aug 30, 2026, 11:47:43 PM`
+        me = re.match(
+            r"(?:(\d{1,2})\s+([A-Za-z]{3,9})\.?\s+(\d{4})"
+            r"|([A-Za-z]{3,9})\.?\s+(\d{1,2}),?\s+(\d{4}))"
+            r",?\s+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*([AP]M))?",
+            raw,
+            re.I,
+        )
+        if me:
+            if me.group(1):
+                d, mo_name, y = int(me.group(1)), me.group(2), int(me.group(3))
+            else:
+                mo_name, d, y = me.group(4), int(me.group(5)), int(me.group(6))
+            mo = _GE_MONTHS.get(mo_name.lower()[:4] if mo_name.lower().startswith("sept") else mo_name.lower()[:3])
+            if mo:
+                hh, mm, ss = int(me.group(7)), int(me.group(8)), int(me.group(9) or 0)
+                ap = (me.group(10) or "").upper()
+                if ap == "PM" and hh < 12:
+                    hh += 12
+                elif ap == "AM" and hh == 12:
+                    hh = 0
+                try:
+                    dt = datetime(y, mo, d, hh, mm, ss, tzinfo=timezone.utc)
+                except ValueError:
+                    dt = None
     if dt is None:
         return None
     return (dt - timedelta(hours=off)).isoformat().replace("+00:00", "Z")
@@ -1057,40 +1103,98 @@ def _attach_stem(name: str) -> str:
     return re.sub(r"-[0-9a-fA-F]{6,}$", "", stem)
 
 
+class _LazyBlob:
+    """附件字节的延迟加载占位。
+
+    为什么要有它：Takeout 包里的附件动辄几百 MB，解析时如果就把字节全部读进
+    内存，光这一步就能把容器打到 OOM（brain 内存上限 384MB）。这里只记
+    「哪个 zip 里的哪个成员」和大小，真正的字节等写库那一刻才读 ——
+    一次只驻留一个文件。
+
+    ★ 不持有 ZipFile 句柄：collect_file 返回时那个 `with ZipFile` 已经关了。
+      这里按需重新打开（只读中央目录，很便宜），读完立刻关闭。
+    """
+
+    __slots__ = ("_zip", "_member", "_size")
+
+    def __init__(self, zip_path: str, member: str, size: int):
+        self._zip = zip_path
+        self._member = member
+        self._size = size
+
+    def __len__(self) -> int:
+        return self._size
+
+    def __bool__(self) -> bool:
+        return True
+
+    def load(self) -> bytes | None:
+        try:
+            with zipfile.ZipFile(self._zip) as zf:
+                return zf.read(self._member)
+        except Exception:  # noqa: BLE001
+            return None
+
+
 def _make_zip_fetcher(zf: zipfile.ZipFile, names: list[str], html_path: str):
     """构造一个「按文件名从 zip 里取附件」的回调。
 
     Takeout 里附件和活动记录 HTML 在同一目录，链接里只写文件名（不带路径），
     所以先按 HTML 所在目录拼，再全局找，最后按主体宽松匹配。
+
+    ★ 返回的是 _LazyBlob（延迟加载），不是字节：
+      解析阶段只按「能不能落库」筛一遍（类型白名单 + 单文件 8MB 上限，与
+      chat_images.save 口径一致），wav / pdf / zip / pptx 这些本来就会被跳过
+      的大文件在这里直接挡掉，既不占内存，也不会白读一遍。
     """
     base = html_path.rsplit("/", 1)[0] + "/" if "/" in html_path else ""
+    try:
+        from . import chat_images as _ci
+    except Exception:  # noqa: BLE001
+        import chat_images as _ci  # type: ignore[no-redef]
+
     by_name: dict[str, str] = {}
     by_stem: dict[str, list[str]] = {}
+    info: dict[str, zipfile.ZipInfo] = {}
     for n in names:
         short = n.rsplit("/", 1)[-1]
         by_name.setdefault(short, n)
         by_stem.setdefault(_attach_stem(short), []).append(n)
-
-    IMG_EXT = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
-
-    def _read(path: str):
         try:
-            return zf.read(path)
-        except Exception:  # noqa: BLE001
+            info[n] = zf.getinfo(n)
+        except KeyError:
+            pass
+
+    IMG_EXT = set(_ci.IMAGE_MIME)
+    TEXT_EXT = set(_ci.TEXT_MIME)
+    MAX_BYTES = _ci.MAX_BYTES
+
+    zip_path = getattr(zf, "filename", "") or ""
+
+    def _lazy(path: str):
+        """能落库的类型且不超上限 → 返回延迟加载对象；否则 None。"""
+        inf = info.get(path)
+        if inf is None or inf.is_dir():
             return None
+        ext = os.path.splitext(path)[1].lower()
+        if ext not in IMG_EXT and ext not in TEXT_EXT:
+            return None
+        if inf.file_size <= 0 or inf.file_size > MAX_BYTES:
+            return None
+        return _LazyBlob(zip_path, path, inf.file_size)
 
     def fetch(href: str):
         name = href.rsplit("/", 1)[-1]
 
         # ① 精确：先同目录，再全局
         for cand in (base + name, name):
-            if cand in zf.namelist():
-                got = _read(cand)
+            if cand in info:
+                got = _lazy(cand)
                 if got:
                     return got
         real = by_name.get(name)
         if real:
-            got = _read(real)
+            got = _lazy(real)
             if got:
                 return got
 
@@ -1101,7 +1205,7 @@ def _make_zip_fetcher(zf: zipfile.ZipFile, names: list[str], html_path: str):
         for cand in by_stem.get(_attach_stem(name), []):
             if os.path.splitext(cand)[1].lower() not in IMG_EXT:
                 continue
-            got = _read(cand)
+            got = _lazy(cand)
             if got:
                 return got
         return None

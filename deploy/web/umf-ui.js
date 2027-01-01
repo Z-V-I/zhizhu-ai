@@ -4563,8 +4563,9 @@
           '<div><b>Gemini</b>　Google Takeout 勾选「我的活动 → Gemini Apps」，整包上传，<b>图片附件也会一起搬过来</b></div>' +
         '</div>' +
         '<div class="um-hint" style="margin-top:10px;margin-bottom:0;font-size:12.5px">' +
-          '说明：只搬图片附件。txt / xlsx / 压缩包这类文件在聊天里打不开，硬塞进去只会变成一堆点不动的附件，' +
-          '所以跳过（原对话里仍会保留文件名）。导入后可随时在「导出」里撤销。</div>' +
+          '说明：只搬图片和纯文本类附件（单个文件 ≤ 8MB）。wav / pdf / xlsx / 压缩包这类文件在聊天里打不开，' +
+          '硬塞进去只会变成一堆点不动的附件，所以跳过（原对话里仍会保留文件名）。大文件走分片上传，' +
+          '几百 MB 的整包也能传。导入后可随时在「导出」里撤销。</div>' +
       '</div>' +
 
       '<div class="um-card">' +
@@ -4660,7 +4661,7 @@
 
   function memSyncFile() {
     var f = memAux.file;
-    var name = f ? (f.name + ' · ' + Math.round(f.size / 1024) + ' KB') : '';
+    var name = f ? (f.name + ' · ' + (f.size >= 1048576 ? memFmtSize(f.size) : Math.round(f.size / 1024) + ' KB')) : '';
     var a = document.getElementById('um-fname');
     var b = document.getElementById('um-memfname');
     if (a) a.textContent = name;
@@ -4670,6 +4671,91 @@
       var el = memBox.querySelector('[data-act="' + ids[i] + '"]');
       if (el) el.disabled = !f;
     }
+  }
+
+  /* ---- 大文件分片上传 ----
+   * 以前是 FormData 整文件 POST /api/umf/history/import：后端上限 200MB，
+   * 而且浏览器要把整份文件读进内存拼请求体 —— 几百 MB 的 Google Takeout
+   * 必失败。改走分片（与后端 /api/umf/history/upload/* 一套）：
+   *   init → 按 8MB 切片 PUT → finish（服务端流式落盘、流式解析）
+   * 预览(dry_run=1) 之后服务端保留临时文件，确认导入时同一个上传直接
+   * finish dry_run=0，不用再传第二遍。 */
+  var memUpCache = null;
+
+  function memFmtSize(n) {
+    if (n >= 1073741824) return (n / 1073741824).toFixed(2) + ' GB';
+    return (n / 1048576).toFixed(1) + ' MB';
+  }
+
+  function memUpProg(sent, total) {
+    var el = document.getElementById('um-hist-up');
+    if (!el) return;
+    var pct = total ? Math.floor(sent / total * 100) : 100;
+    el.textContent = '正在上传 ' + memFmtSize(sent) + ' / ' + memFmtSize(total) + '（' + pct + '%）…';
+  }
+
+  function memUploadOne(f, onProg) {
+    if (memUpCache && memUpCache.file === f && memUpCache.size === f.size && memUpCache.name === f.name) {
+      return Promise.resolve(memUpCache);
+    }
+    if (memUpCache && memUpCache.id) {
+      // 换了文件：把上一次没导完的临时分片清掉
+      try {
+        fetch('/api/umf/history/upload/' + memUpCache.id, {
+          method: 'DELETE', credentials: 'same-origin',
+          headers: { 'Authorization': 'Bearer ' + memTok }
+        }).catch(function () { /* ignore */ });
+      } catch (e) { /* ignore */ }
+    }
+    memUpCache = null;
+    var id = '';
+    return memApi('/api/umf/history/upload/init', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filename: f.name, size: f.size })
+    }).then(function (init) {
+      id = init.id;
+      var chunk = init.chunk_size || (8 * 1024 * 1024);
+      var offset = 0;
+      function next() {
+        if (offset >= f.size) return Promise.resolve();
+        var end = Math.min(f.size, offset + chunk);
+        var blob = f.slice(offset, end);
+        return fetch('/api/umf/history/upload/' + id + '/chunk?offset=' + offset, {
+          method: 'PUT', credentials: 'same-origin',
+          headers: { 'Authorization': 'Bearer ' + memTok, 'Content-Type': 'application/octet-stream' },
+          body: blob
+        }).then(function (r) {
+          if (r.status === 409) {
+            // 服务端收到的长度对不上（弱网断开后重试）：按它报的 offset 续传
+            return r.json().then(function (d) {
+              if (d && typeof d.received === 'number') { offset = d.received; return next(); }
+              throw new Error('上传中断，请重试');
+            });
+          }
+          if (r.status === 401) throw new Error('登录已过期，刷新页面再试');
+          if (!r.ok) return r.text().then(function (t) {
+            var m = t.slice(0, 200);
+            try { var j = JSON.parse(t); m = j.detail || j.message || m; } catch (e) { /* 非 JSON */ }
+            throw new Error(m || ('上传失败 ' + r.status));
+          });
+          offset = end;
+          if (onProg) { try { onProg(offset, f.size); } catch (e) { /* ignore */ } }
+          return next();
+        });
+      }
+      return next().then(function () {
+        memUpCache = { file: f, size: f.size, name: f.name, id: id };
+        return memUpCache;
+      });
+    }).catch(function (err) {
+      if (id) {
+        fetch('/api/umf/history/upload/' + id, {
+          method: 'DELETE', credentials: 'same-origin',
+          headers: { 'Authorization': 'Bearer ' + memTok }
+        }).catch(function () {});
+      }
+      throw err;
+    });
   }
 
   function memRenderList(items) {
@@ -5251,10 +5337,11 @@
 
     if (act === 'hist-preview') {
       if (!memAux.file) return;
-      var fd1 = new FormData();
-      fd1.append('file', memAux.file);
-      memHistOut('<div class="um-hint" style="margin:0">正在解析备份，不写入任何东西…</div>');
-      memApi('/api/umf/history/import?dry_run=1', { method: 'POST', body: fd1 }).then(function (d) {
+      memHistOut('<div class="um-hint" style="margin:0" id="um-hist-up">准备上传…</div>');
+      memUploadOne(memAux.file, memUpProg).then(function (up) {
+        memHistOut('<div class="um-hint" style="margin:0">正在解析备份，不写入任何东西…</div>');
+        return memApi('/api/umf/history/upload/' + up.id + '/finish?dry_run=1', { method: 'POST' });
+      }).then(function (d) {
         var html = memStatBlock(d.stats);
         html += '<div class="um-hint" style="margin:12px 0 6px">会导入这些对话（前 15 个）：</div>';
         var list = d.preview || [];
@@ -5274,10 +5361,12 @@
     }
     if (act === 'hist-import') {
       if (!memAux.file) return;
-      var fd2 = new FormData();
-      fd2.append('file', memAux.file);
-      memHistOut('<div class="um-hint" style="margin:0">正在写入历史对话，请稍候…</div>');
-      memApi('/api/umf/history/import?dry_run=0', { method: 'POST', body: fd2 }).then(function (d) {
+      memHistOut('<div class="um-hint" style="margin:0" id="um-hist-up">准备上传…</div>');
+      memUploadOne(memAux.file, memUpProg).then(function (up) {
+        memHistOut('<div class="um-hint" style="margin:0">正在写入历史对话，请稍候…</div>');
+        return memApi('/api/umf/history/upload/' + up.id + '/finish?dry_run=0', { method: 'POST' })
+          .then(function (d) { memUpCache = null; return d; }, function (e) { memUpCache = null; throw e; });
+      }).then(function (d) {
         var r = d.result || {};
         var html = '<div class="um-stat">' +
           '<div><b>' + (r.conversations || (d.stats && d.stats.conversations) || 0) + '</b><span>已建对话</span></div>' +
