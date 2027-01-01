@@ -246,6 +246,7 @@
   table.tb td { padding: 10px; border-bottom: 1px solid var(--border); vertical-align: middle; }
   table.tb tr:last-child td { border-bottom: none; }
   table.tb tbody tr:hover { background: color-mix(in oklab, var(--muted) 55%, transparent); }
+  table.tb tfoot td { border-top: 1px solid var(--border); border-bottom: none; padding-top: 10px; white-space: nowrap; }
   .empty { text-align: center; padding: 34px 12px; color: var(--muted-foreground); font-size: 13px; }
 
   .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--border); margin-bottom: 16px; }
@@ -2436,15 +2437,24 @@
           return '<button type="button" class="btn sm' + (src === x[0] ? '' : ' outline') + '" data-stat-src="' + x[0] + '">' + x[1] + '</button>';
         }).join('') + '</div>';
 
+      var sumCost = 0, sumTok = 0, sumMsg = 0;
       var modelRows = (d.models || []).map(function (m) {
+        sumCost += Number(m.cost || 0);
+        sumTok += Number(m.tokens || 0);
+        sumMsg += Number(m.messages || 0);
         return '<tr><td>' +
-          (m.icon ? '<img src="/umf-ui/icons/' + esc(m.icon) + '.svg" width="16" height="16" style="vertical-align:-3px;margin-right:6px" onerror="this.style.display=\'none\'" />' : '') +
+          (m.icon ? '<img src="/umf-ui/icons/' + esc(m.icon) + '.svg?v=3" width="16" height="16" style="vertical-align:-3px;margin-right:6px" onerror="this.style.display=\'none\'" />' : '') +
           esc(m.label || m.model) + ' <span class="hint">' + esc(m.model) + '</span></td>' +
           '<td>' + (m.messages || 0) + '</td>' +
           '<td title="输入 ' + fmtTok(m.prompt) + ' / 输出 ' + fmtTok(m.completion) + '">' + fmtTok(m.tokens) + '</td>' +
           '<td>¥' + (m.price_in || 0) + ' / ¥' + (m.price_out || 0) + '</td>' +
           '<td>¥' + Number(m.cost || 0).toFixed(2) + '</td></tr>';
       }).join('');
+      /* 合计行：总支出 = 各模型折算之和（与上方「等比价格」同口径） */
+      var modelFoot = modelRows ? ('<tfoot><tr style="font-weight:600">' +
+        '<td>总支出</td><td>' + sumMsg + '</td><td>' + fmtTok(sumTok) + '</td>' +
+        '<td class="hint" style="font-weight:400">共 ' + (d.models || []).length + ' 个模型</td>' +
+        '<td>¥' + sumCost.toFixed(2) + '</td></tr></tfoot>') : '';
 
       var srcTxt = src === 'import'
         ? '历史聊天记录（导入）：没有逐轮用量，按「每轮之前全部消息估算 token 之和」作输入 + 本条回复估算作输出，逐轮相加'
@@ -2476,7 +2486,7 @@
         '<div class="grid-2" style="margin-top:14px">' +
           '<div class="card"><div class="card-t">Token 用量的模型分布</div><div class="card-d">按 token 占比（导入记录按上传文件的来源平台归属厂商）</div><div id="ch-pie" class="chart"></div></div>' +
           '<div class="card"><div class="card-t">模型用量与单价</div><div class="card-d">单价单位：元 / 百万 token（输入 / 输出）；历史导入按同厂商模型卡等价折算</div>' +
-            (modelRows ? '<table class="tb"><thead><tr><th>模型</th><th>消息</th><th>Tokens</th><th>单价 输入 / 输出</th><th>折算</th></tr></thead><tbody>' + modelRows + '</tbody></table>'
+            (modelRows ? '<table class="tb"><thead><tr><th>模型</th><th>消息</th><th>Tokens</th><th>单价 输入 / 输出</th><th>折算</th></tr></thead><tbody>' + modelRows + '</tbody>' + modelFoot + '</table>'
                        : '<div class="empty">还没有用量记录</div>') +
           '</div>' +
         '</div>';

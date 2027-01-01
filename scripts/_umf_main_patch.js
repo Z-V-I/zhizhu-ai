@@ -86,7 +86,7 @@
       '[data-testid="convo-icon"][data-umf-vend]>*{visibility:hidden !important}'
     ];
     for (var i = 0; i < UMF_VENDORS.length; i++) {
-      css.push('[data-testid="convo-icon"][data-umf-vend="' + UMF_VENDORS[i] + '"]{background-image:url(/umf-ui/icons/' + UMF_VENDORS[i] + '.svg?v=2)}');
+      css.push('[data-testid="convo-icon"][data-umf-vend="' + UMF_VENDORS[i] + '"]{background-image:url(/umf-ui/icons/' + UMF_VENDORS[i] + '.svg?v=3)}');
     }
     css = css.concat([
       /* ---- 数据统计面板：骨架沿用记忆面板（.um-head/.um-card/.um-btn…） ---- */
@@ -105,6 +105,9 @@
       '#umf-stats .ums-tbl td{padding:7px 8px 7px 0;border-bottom:1px solid rgb(var(--border-light,47 47 47));vertical-align:middle}',
       '#umf-stats .ums-tbl img{width:16px;height:16px;vertical-align:-3px;margin-right:6px}',
       '#umf-stats .ums-tbl .muted{color:rgb(var(--text-tertiary,153 150 150));font-size:12px}',
+      '#umf-stats .ums-tbl tfoot td{border-top:1px solid rgb(var(--border-medium,66 66 66));border-bottom:none;',
+      '  font-weight:600;padding-top:9px;white-space:nowrap}',
+      '#umf-stats .ums-tbl tfoot td.muted{font-weight:400}',
       '#umf-stats .ums-scope{width:auto;min-width:140px;max-width:200px;height:32px;padding:0 10px;font-size:13px}',
       '#umf-stats .ums-seg{display:flex;align-items:center;gap:4px;flex-wrap:wrap}',
       '#umf-stats .ums-seg .um-btn{height:30px;padding:0 10px;font-size:12.5px;border-radius:999px;white-space:nowrap}',
@@ -137,13 +140,20 @@
       '  color:rgb(var(--text-primary,236 236 236));font-size:12.5px;white-space:nowrap;box-shadow:0 6px 20px rgba(0,0,0,.35)}',
       '#umf-ro-pill .um-btn{height:26px;padding:0 12px;font-size:12px;border-radius:999px;flex:none}',
 
-      /* ---- 设置→账户页的「账户安全」小卡（悬浮在账户内容列右上角，不再压页面底部） ---- */
-      '#umf-acct-more{position:fixed;z-index:1100;display:none;align-items:center;gap:6px;box-sizing:border-box;',
-      '  max-width:calc(100vw - 16px);padding:7px 9px 7px 12px;background:rgb(var(--surface-secondary,33 33 33));',
-      '  border:1px solid rgb(var(--border-light,47 47 47));border-radius:12px;box-shadow:0 8px 24px rgba(0,0,0,.28);',
-      '  font-size:13px;white-space:nowrap;color:rgb(var(--text-primary,236 236 236))}',
-      '#umf-acct-more .umf-acct-t{font-size:12.5px;font-weight:600;margin-right:4px}',
-      '#umf-acct-more .um-btn{height:30px;padding:0 10px;font-size:12.5px;border-radius:8px;flex:none}',
+      /* ---- 设置→账户页的「账户安全」板块 ----
+       * 不再悬浮：直接插进账户内容列、紧跟在「个人资料头像 / 修改头像」
+       * 那一行的 section 后面，样式照抄原站 section（h3 + 圆角边框盒），
+       * 所以位置、间距、主题、手机断点都跟原生设置项一致。 */
+      '#umf-acct-more{margin:0 0 28px;padding:0}',
+      '#umf-acct-more .umf-acct-h{margin:0 0 8px;padding:0 4px;font-size:12px;font-weight:600;line-height:1.33;',
+      '  letter-spacing:.025em;text-transform:uppercase;color:rgb(var(--text-secondary,205 205 205))}',
+      '#umf-acct-more .umf-acct-box{border:1px solid rgb(var(--border-light,47 47 47));border-radius:12px;',
+      '  overflow:hidden;font-size:14px;line-height:1.5;color:rgb(var(--text-primary,236 236 236))}',
+      '#umf-acct-more .umf-acct-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px}',
+      '#umf-acct-more .umf-acct-row + .umf-acct-row{border-top:1px solid rgb(var(--border-light,47 47 47))}',
+      '#umf-acct-more .umf-acct-lb{min-width:0}',
+      '#umf-acct-more .um-btn{height:36px;padding:0 14px;font-size:14px;border-radius:10px;flex:none;',
+      '  background:transparent;border-color:rgb(var(--border-light,47 47 47))}',
 
       /* ---- 小屏 ---- */
       '@media (max-width:768px){',
@@ -156,8 +166,8 @@
       '  #umf-ro-pill{right:10px;bottom:10px;max-width:calc(100vw - 20px)}',
       '  .umf-pop{padding:18px;border-radius:14px}',
       '  .umf-ttl .um-btn{flex:1 1 44%;height:42px;font-size:14px}',
-      '  #umf-acct-more{flex-wrap:wrap;justify-content:flex-end;border-radius:14px}',
-      '  #umf-acct-more .umf-acct-t{margin-right:auto}',
+      '  #umf-acct-more .umf-acct-row{padding:11px 14px;gap:8px}',
+      '  #umf-acct-more .um-btn{padding:0 12px;font-size:13.5px;height:34px}',
       '}'
     ]);
     var st = document.createElement('style');
@@ -459,63 +469,101 @@
   /* ================================================================
    * 13.6 设置 → 账户：修改昵称 / 修改登录码
    * ----------------------------------------------------------------
-   * 设置弹窗是 React 管的，不能往里插节点（见文件开头的第一铁律）。
-   * 做法：body 下挂一张小卡，按账户内容列的矩形定位在列右上角，
-   * 只在「设置弹窗开着 + 账户 tab 激活」时显示。轮询对账，代价极小。
+   * 直接做成一个「原生样式」的 section 插进账户内容列，紧跟在
+   * 「个人资料头像 / 修改头像」那一行所在的 section 后面 —— 它就在
+   * 那一行正下方，随弹窗一起滚动，宽屏/手机断点全交给原站布局。
+   *
+   * 以前用「[role=tab] 账户是否选中」判断账户页：手机端（<768px）
+   * 点进某个 tab 后原站会把左侧 tab 列整列卸载，DOM 里根本没有
+   * [role="tab"]，旧逻辑就判定「不在账户页」→ 板块直接消失。
+   * 现在改成按文本锚点找「个人资料头像 / Profile picture」那一行：
+   * 找得到就说明当前是账户页，顺便拿它当插入位置。
+   * React 重渲染把节点冲掉也没关系，300ms 轮询会重新插回去。
    * ================================================================ */
-  function umfAcctSync() {
+  function umfAcctAnchor(root) {
+    var spans = root.querySelectorAll('span');
+    for (var i = 0; i < spans.length; i++) {
+      var el = spans[i];
+      if (el.children.length) continue;
+      var t = textOf(el);
+      if (t !== '个人资料头像' && t !== 'Profile picture') continue;
+      var row = el.parentElement;
+      for (var k = 0; k < 4 && row && row !== root; k++) {
+        var cls = (row.className || '') + '';
+        if (cls.indexOf('justify-between') > -1) break;
+        row = row.parentElement;
+      }
+      if (!row || row === root) continue;
+      var sec = row.closest ? row.closest('section') : null;
+      if (sec && root.contains(sec) && sec.parentNode) return { sec: sec };
+      /* 没有 section 包裹的版本：把这一行所在的圆角盒子当作锚点 */
+      var box = row.parentElement;
+      if (box && box !== root && box.parentNode) return { box: box };
+      return { row: row };
+    }
+    return null;
+  }
+
+  function umfAcctCard() {
     var card = document.getElementById('umf-acct-more');
-    if (isLoginPage()) { if (card && card.parentNode) card.parentNode.removeChild(card); return; }
-    var show = false, col = null;
+    if (card) return card;
+    card = document.createElement('section');
+    card.id = 'umf-acct-more';
+    card.innerHTML =
+      '<h3 class="umf-acct-h">账户安全</h3>' +
+      '<div class="umf-acct-box">' +
+        '<div class="umf-acct-row">' +
+          '<span class="umf-acct-lb">昵称</span>' +
+          '<button type="button" class="um-btn" data-umf-acct="nick">修改昵称</button>' +
+        '</div>' +
+        '<div class="umf-acct-row">' +
+          '<span class="umf-acct-lb">登录码</span>' +
+          '<button type="button" class="um-btn" data-umf-acct="code">修改登录码</button>' +
+        '</div>' +
+      '</div>';
+    return card;
+  }
+
+  function umfAcctSync() {
+    var old = document.getElementById('umf-acct-more');
+    function drop() { if (old && old.parentNode) old.parentNode.removeChild(old); }
+    if (isLoginPage()) { drop(); return; }
     try {
       var root = modalRoot();
-      if (root && !isAboutPage(root)) {
-        var tabs = document.querySelectorAll('[role="tab"]');
+      if (!root || isAboutPage(root)) { drop(); return; }
+      var anchor = umfAcctAnchor(root);
+      var host = null, before = null;
+      if (anchor && anchor.sec) {
+        host = anchor.sec.parentNode;
+        before = anchor.sec.nextSibling;
+      } else if (anchor && anchor.box) {
+        host = anchor.box.parentNode;
+        before = anchor.box.nextSibling;
+      } else if (anchor && anchor.row) {
+        host = anchor.row.parentNode;
+        before = anchor.row.nextSibling;
+      } else {
+        /* 兜底：DOM 结构又变了，但账户 tab 明确选中时，贴到内容列顶部 */
+        var col = contentColumn(root);
+        var onAcct = false;
+        var tabs = root.querySelectorAll('[role="tab"]');
         for (var i = 0; i < tabs.length; i++) {
-          var t = textOf(tabs[i]);
-          if (t !== '账户' && t !== 'Account') continue;
-          if (tabs[i].getAttribute('data-umf-off') === 'tab') continue;
-          var active = tabs[i].getAttribute('aria-selected') === 'true' ||
-            tabs[i].getAttribute('data-state') === 'active';
-          if (active) show = true;
+          var tt = textOf(tabs[i]);
+          if (tt !== '账户' && tt !== 'Account') continue;
+          if (tabs[i].getAttribute('aria-selected') === 'true' ||
+              tabs[i].getAttribute('data-state') === 'active') onAcct = true;
         }
-        col = contentColumn(root);
+        if (!onAcct || !col) { drop(); return; }
+        host = col;
+        before = col.firstChild;
       }
-    } catch (e) { show = false; }
-    if (!show || !col) {
-      if (card && card.parentNode) card.parentNode.removeChild(card);
-      return;
+      var card = umfAcctCard();
+      if (card.parentNode !== host || card.nextSibling !== before) {
+        host.insertBefore(card, before);
+      }
+    } catch (e) {
+      drop();
     }
-    var r = col.getBoundingClientRect();
-    if (r.width < 60 || r.height < 80) {
-      if (card && card.parentNode) card.parentNode.removeChild(card);
-      return;
-    }
-    if (!card) {
-      card = document.createElement('div');
-      card.id = 'umf-acct-more';
-      card.innerHTML =
-        '<span class="umf-acct-t">账户安全</span>' +
-        '<button type="button" class="um-btn" data-umf-acct="nick">修改昵称</button>' +
-        '<button type="button" class="um-btn" data-umf-acct="code">修改登录码</button>';
-      document.body.appendChild(card);
-    }
-    /* 位置：账户内容列右上角（贴着列顶，不再沉到页面底部）。
-     * 宽屏只占内容宽度自适应的小胶囊，靠右对齐不挡左侧标题/表单；
-     * 窄屏（≤768）铺满列宽并允许换行，避免溢出视口。 */
-    card.style.display = 'flex';
-    var narrow = window.innerWidth <= 768;
-    var h = card.offsetHeight || 44;
-    if (narrow) {
-      card.style.width = Math.max(180, r.width - 16) + 'px';
-      card.style.left = Math.max(8, r.left + 8) + 'px';
-    } else {
-      card.style.width = 'auto';
-      var w = card.offsetWidth || 280;
-      card.style.left = Math.max(8, Math.min(r.right - w - 16, window.innerWidth - w - 12)) + 'px';
-    }
-    var top = Math.min(Math.max(8, r.top + 10), Math.max(8, window.innerHeight - h - 12));
-    card.style.top = top + 'px';
   }
 
   function umfNeedMeta() {
@@ -799,9 +847,13 @@
   function umsRenderStats(d) {
     var content = document.getElementById('ums-content');
     if (!content) return;
+    var sumCost = 0, sumTok = 0, sumMsg = 0;
     var rows = (d.models || []).map(function (m) {
+      sumCost += Number(m.cost || 0);
+      sumTok += Number(m.tokens || 0);
+      sumMsg += Number(m.messages || 0);
       return '<tr>' +
-        '<td>' + (m.icon ? '<img src="/umf-ui/icons/' + umfEsc(m.icon) + '.svg" alt="" onerror="this.style.display=\'none\'">' : '') +
+        '<td>' + (m.icon ? '<img src="/umf-ui/icons/' + umfEsc(m.icon) + '.svg?v=3" alt="" onerror="this.style.display=\'none\'">' : '') +
           umfEsc(m.label || m.model) + ' <span class="muted">' + umfEsc(m.model) + '</span></td>' +
         '<td>' + (m.messages || 0) + '</td>' +
         '<td>' + umfFmtTok(m.tokens) + '</td>' +
@@ -809,6 +861,14 @@
         '<td>¥' + Number(m.cost || 0).toFixed(2) + '</td>' +
       '</tr>';
     }).join('');
+    /* 合计行：总支出 = 各模型折算之和（与上面的「等比价格」同口径） */
+    var footRow = rows ? ('<tfoot><tr class="ums-sum">' +
+        '<td>总支出</td>' +
+        '<td>' + sumMsg + '</td>' +
+        '<td>' + umfFmtTok(sumTok) + '</td>' +
+        '<td class="muted">共 ' + (d.models || []).length + ' 个模型</td>' +
+        '<td>¥' + sumCost.toFixed(2) + '</td>' +
+      '</tr></tfoot>') : '';
 
     var srcTxt = (d.source === 'import') ? '当前：历史聊天记录（导入；没有逐轮用量，按每轮上下文估算输入 + 回复估算输出）'
       : (d.source === 'site') ? '当前：在本网站消费的聊天（站内每一轮的真实输入 / 输出 token）'
@@ -843,7 +903,7 @@
         '<h3>模型用量与单价</h3>' +
         '<div class="um-hint">单价单位：元 / 百万 token（输入 / 输出）。</div>' +
         (rows ? '<div style="overflow-x:auto"><table class="ums-tbl"><thead><tr><th>模型</th><th>消息</th><th>Tokens</th>' +
-          '<th>输入 / 输出</th><th>折算</th></tr></thead><tbody>' + rows + '</tbody></table></div>'
+          '<th>输入 / 输出</th><th>折算</th></tr></thead><tbody>' + rows + '</tbody>' + footRow + '</table></div>'
           : '<div class="ums-empty">还没有用量记录</div>') +
       '</div>';
   }

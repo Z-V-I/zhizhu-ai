@@ -35,7 +35,6 @@ from pathlib import Path
 # 这些代号与 providers.py 的厂商 code 一一对应（gpt/gpt-god 共用 openai 的图标）。
 ICONS = {
     "deepseek": ("DeepSeek", "#4D6BFE", ("lobehub", "deepseek")),
-    "openai": ("OpenAI", "#10A37F", ("lobehub", "openai")),
     "claude": ("Claude", "#D97757", ("lobehub", "claude")),
     "xiaomi": ("小米", "#FF6900", ("simpleicons", "xiaomi")),
     "kimi": ("Kimi", "#7C5CFF", ("lobehub", "kimi")),
@@ -43,10 +42,18 @@ ICONS = {
     "zhipu": ("智谱", "#3859FF", ("lobehub", "zhipu")),
     "hunyuan": ("腾讯混元", "#2F7BFF", ("lobehub", "hunyuan")),
     "minimax": ("MiniMax", "#F23F5D", ("lobehub", "minimax")),
-    "gemini": ("Gemini", "#4E8CFF", ("lobehub", "gemini")),
     "grok": ("xAI", "#6B7280", ("lobehub", "grok")),
     "openrouter": ("OpenRouter", "#6466F1", ("lobehub", "openrouter")),
 }
+
+# 手工维护、不参与自动抓取的图标（2026-12 换新）：
+#   openai.svg —— OpenAI 2025 新花结（单色 #10A37F），来源 Wikimedia
+#                 "OpenAI_logo_2025_(symbol).svg" / 官方 OpenAI-Logos-2025.zip
+#   gemini.svg —— Google Gemini 2025 四色圆角四角星（带渐变与柔光滤镜），
+#                 来源 Wikimedia "Google_Gemini_icon_2025.svg"
+# 这两个是多色/带滤镜的官方标，lobehub 上的还是旧版，自动抓取会把它盖回旧图标，
+# 所以这里显式跳过；需要更新时直接替换 deploy/brain/app/static/icons/ 下的文件。
+MANUAL = {"openai", "gemini"}
 
 LOBEHUB = "https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1/icons/{slug}.svg"
 SIMPLE = "https://cdn.jsdelivr.net/npm/simple-icons@15/icons/{slug}.svg"
@@ -94,6 +101,8 @@ def main() -> int:
     missing = []
 
     for code, (name, color, (src, slug)) in ICONS.items():
+        if code in MANUAL:
+            continue
         dst = OUT / f"{code}.svg"
         if args.check:
             if not dst.exists():
