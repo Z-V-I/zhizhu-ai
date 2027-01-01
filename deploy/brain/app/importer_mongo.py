@@ -41,6 +41,63 @@ ROOT_PARENT = "00000000-0000-0000-0000-000000000000"
 IMPORT_ENDPOINT = "Brain"
 IMPORT_MODEL = "deepseek"
 
+# 导入平台 → 消息头厂商头像（站内静态图标）+ 发送者显示名。
+#
+# 为什么必须写进「每条消息」：
+#   LibreChat 进入对话后，助手消息头像是 MessageIcon 渲染的，它只认消息上的
+#   `message.iconURL` / `message.model`（iconURL 是图片地址时直接按图片画）。
+#   导入器把 model 统一写成 deepseek，于是所有历史消息都画成 DeepSeek ——
+#   侧栏列表是另一套 DOM（convo-icon），前端裁剪层能在那边按会话覆盖，
+#   但管不到这里的消息头像。所以写库时就把 iconURL / sender 落进去。
+#   地址带 ?v= 是防浏览器缓存旧图标。
+PLATFORM_ICON = {
+    "deepseek": "/umf-ui/icons/deepseek.svg?v=4",
+    "gemini": "/umf-ui/icons/gemini.svg?v=4",
+    "chatgpt": "/umf-ui/icons/openai.svg?v=4",
+    "openai": "/umf-ui/icons/openai.svg?v=4",
+    "google": "/umf-ui/icons/gemini.svg?v=4",
+    "claude": "/umf-ui/icons/claude.svg?v=4",
+    "doubao": "/umf-ui/icons/doubao.svg?v=4",
+    "grok": "/umf-ui/icons/grok.svg?v=4",
+    "qwen": "/umf-ui/icons/qwen.svg?v=4",
+    "zhipu": "/umf-ui/icons/zhipu.svg?v=4",
+    "glm": "/umf-ui/icons/zhipu.svg?v=4",
+    "kimi": "/umf-ui/icons/kimi.svg?v=4",
+    "hunyuan": "/umf-ui/icons/hunyuan.svg?v=4",
+    "minimax": "/umf-ui/icons/minimax.svg?v=4",
+    "xiaomi": "/umf-ui/icons/xiaomi.svg?v=4",
+    "openrouter": "/umf-ui/icons/openrouter.svg?v=4",
+}
+
+PLATFORM_SENDER = {
+    "deepseek": "DeepSeek",
+    "gemini": "Gemini",
+    "google": "Gemini",
+    "chatgpt": "ChatGPT",
+    "openai": "ChatGPT",
+    "claude": "Claude",
+    "doubao": "豆包",
+    "grok": "Grok",
+    "qwen": "通义千问",
+    "zhipu": "智谱 GLM",
+    "glm": "智谱 GLM",
+    "kimi": "Kimi",
+    "hunyuan": "腾讯混元",
+    "minimax": "MiniMax",
+    "xiaomi": "小米 MiMo",
+    "openrouter": "OpenRouter",
+}
+
+
+def platform_icon(platform: str) -> str:
+    """导入平台 → 消息 iconURL。认不出的平台（generic / text）返回空（保持原样）。"""
+    return PLATFORM_ICON.get((platform or "").strip().lower(), "")
+
+
+def platform_sender(platform: str) -> str:
+    """导入平台 → 助手消息 sender 显示名；认不出时退回原来的 DeepSeek。"""
+    return PLATFORM_SENDER.get((platform or "").strip().lower(), "") or "DeepSeek"
+
 
 def _user_oid(user_id: str):
     """conversations.user / messages.user 存的是 ObjectId 字符串。
@@ -105,6 +162,9 @@ def write_conversations(
     files_col = mg.col("files")
 
     now = datetime.now(timezone.utc)
+    # 助手消息的厂商头像 / 显示名（认不出的平台不给 iconURL、sender 退回 DeepSeek）
+    msg_icon = platform_icon(platform)
+    msg_sender = platform_sender(platform)
     written_convs = 0
     written_msgs = 0
     written_files = 0
@@ -342,7 +402,7 @@ def write_conversations(
                 "isTemporary": False,
                 "model": None if is_user else IMPORT_MODEL,
                 "parentMessageId": parent,
-                "sender": "User" if is_user else "DeepSeek",
+                "sender": "User" if is_user else msg_sender,
                 "text": text,
                 # 中文没有空格，len//2 是个够用的粗略估计，只用于 UI 显示
                 "tokenCount": max(1, len(text) // 2),
@@ -352,6 +412,9 @@ def write_conversations(
                 "umfImportBatch": batch,
                 "umfImportPlatform": platform,
             }
+            if not is_user and msg_icon:
+                # 进入对话后，助手消息头像是按消息级 iconURL 画的（见 PLATFORM_ICON 注释）
+                doc["iconURL"] = msg_icon
             if files_meta:
                 # LibreChat 前端读 message.files 渲染附件缩略图
                 doc["files"] = files_meta
