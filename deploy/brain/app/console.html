@@ -2443,7 +2443,7 @@
         sumTok += Number(m.tokens || 0);
         sumMsg += Number(m.messages || 0);
         return '<tr><td>' +
-          (m.icon ? '<img src="/umf-ui/icons/' + esc(m.icon) + '.svg?v=3" width="16" height="16" style="vertical-align:-3px;margin-right:6px" onerror="this.style.display=\'none\'" />' : '') +
+          (m.icon ? '<img src="/umf-ui/icons/' + esc(m.icon) + '.svg?v=4" width="16" height="16" style="vertical-align:-3px;margin-right:6px" onerror="this.style.display=\'none\'" />' : '') +
           esc(m.label || m.model) + ' <span class="hint">' + esc(m.model) + '</span></td>' +
           '<td>' + (m.messages || 0) + '</td>' +
           '<td title="输入 ' + fmtTok(m.prompt) + ' / 输出 ' + fmtTok(m.completion) + '">' + fmtTok(m.tokens) + '</td>' +

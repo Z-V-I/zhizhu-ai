@@ -47,7 +47,7 @@ ICONS = {
 }
 
 # 手工维护、不参与自动抓取的图标（2026-12 换新）：
-#   openai.svg —— OpenAI 2025 新花结（单色 #10A37F），来源 Wikimedia
+#   openai.svg —— OpenAI 2025 新花结（站长指定白色 #FFFFFF），来源 Wikimedia
 #                 "OpenAI_logo_2025_(symbol).svg" / 官方 OpenAI-Logos-2025.zip
 #   gemini.svg —— Google Gemini 2025 四色圆角四角星（带渐变与柔光滤镜），
 #                 来源 Wikimedia "Google_Gemini_icon_2025.svg"

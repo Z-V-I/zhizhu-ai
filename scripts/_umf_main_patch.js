@@ -86,7 +86,7 @@
       '[data-testid="convo-icon"][data-umf-vend]>*{visibility:hidden !important}'
     ];
     for (var i = 0; i < UMF_VENDORS.length; i++) {
-      css.push('[data-testid="convo-icon"][data-umf-vend="' + UMF_VENDORS[i] + '"]{background-image:url(/umf-ui/icons/' + UMF_VENDORS[i] + '.svg?v=3)}');
+      css.push('[data-testid="convo-icon"][data-umf-vend="' + UMF_VENDORS[i] + '"]{background-image:url(/umf-ui/icons/' + UMF_VENDORS[i] + '.svg?v=4)}');
     }
     css = css.concat([
       /* ---- 数据统计面板：骨架沿用记忆面板（.um-head/.um-card/.um-btn…） ---- */
@@ -480,13 +480,20 @@
    * 找得到就说明当前是账户页，顺便拿它当插入位置。
    * React 重渲染把节点冲掉也没关系，300ms 轮询会重新插回去。
    * ================================================================ */
+  function umfAcctLabelOk(t) {
+    /* 中文 / 英文 / 大小写都认；有的移动端会把标签拼成「个人资料 头像」之类带空格的形态 */
+    var s = String(t || '').replace(/\s+/g, '');
+    return s === '个人资料头像' || s === '头像' || s === 'Profilepicture' || s === 'ProfilePicture';
+  }
+
   function umfAcctAnchor(root) {
-    var spans = root.querySelectorAll('span');
-    for (var i = 0; i < spans.length; i++) {
-      var el = spans[i];
+    /* 不限定标签名：原站现在用 <span>，哪天改成 <div>/<p> 也不会失配 */
+    var all = root.querySelectorAll('*');
+    for (var i = 0; i < all.length; i++) {
+      var el = all[i];
       if (el.children.length) continue;
-      var t = textOf(el);
-      if (t !== '个人资料头像' && t !== 'Profile picture') continue;
+      if (el.id === 'umf-acct-more') continue;
+      if (!umfAcctLabelOk(textOf(el))) continue;
       var row = el.parentElement;
       for (var k = 0; k < 4 && row && row !== root; k++) {
         var cls = (row.className || '') + '';
@@ -502,6 +509,27 @@
       return { row: row };
     }
     return null;
+  }
+
+  /* 当前是否停在设置弹窗的「账户」页：
+   *   PC：左侧 tab 里有「账户」且 aria-selected=true
+   *   手机（<768px）：点进 tab 后左侧 tab 列整列卸载，只能看头部标题
+   *   （返回按钮旁边那个 span.text-lg 的文案就是「账户」） */
+  function umfOnAccountPage(root) {
+    var tabs = root.querySelectorAll('[role="tab"]');
+    for (var i = 0; i < tabs.length; i++) {
+      var tt = textOf(tabs[i]);
+      if (tt !== '账户' && tt !== 'Account') continue;
+      if (tabs[i].getAttribute('aria-selected') === 'true' ||
+          tabs[i].getAttribute('data-state') === 'active') return true;
+    }
+    var heads = root.querySelectorAll('span,h2,h1');
+    for (var j = 0; j < heads.length; j++) {
+      if (heads[j].children.length) continue;
+      var ht = textOf(heads[j]);
+      if (ht === '账户' || ht === 'Account') return true;
+    }
+    return false;
   }
 
   function umfAcctCard() {
@@ -543,17 +571,10 @@
         host = anchor.row.parentNode;
         before = anchor.row.nextSibling;
       } else {
-        /* 兜底：DOM 结构又变了，但账户 tab 明确选中时，贴到内容列顶部 */
+        /* 兜底：DOM 结构又变了（找不到头像行），但确认在「账户」页时，
+         * 至少贴到内容列顶部 —— 有总比没有强 */
         var col = contentColumn(root);
-        var onAcct = false;
-        var tabs = root.querySelectorAll('[role="tab"]');
-        for (var i = 0; i < tabs.length; i++) {
-          var tt = textOf(tabs[i]);
-          if (tt !== '账户' && tt !== 'Account') continue;
-          if (tabs[i].getAttribute('aria-selected') === 'true' ||
-              tabs[i].getAttribute('data-state') === 'active') onAcct = true;
-        }
-        if (!onAcct || !col) { drop(); return; }
+        if (!col || !umfOnAccountPage(root)) { drop(); return; }
         host = col;
         before = col.firstChild;
       }
@@ -853,7 +874,7 @@
       sumTok += Number(m.tokens || 0);
       sumMsg += Number(m.messages || 0);
       return '<tr>' +
-        '<td>' + (m.icon ? '<img src="/umf-ui/icons/' + umfEsc(m.icon) + '.svg?v=3" alt="" onerror="this.style.display=\'none\'">' : '') +
+        '<td>' + (m.icon ? '<img src="/umf-ui/icons/' + umfEsc(m.icon) + '.svg?v=4" alt="" onerror="this.style.display=\'none\'">' : '') +
           umfEsc(m.label || m.model) + ' <span class="muted">' + umfEsc(m.model) + '</span></td>' +
         '<td>' + (m.messages || 0) + '</td>' +
         '<td>' + umfFmtTok(m.tokens) + '</td>' +
@@ -1110,8 +1131,25 @@
       else if (act === 'code') umfEditCode();
     }, true);
 
-    /* 账户页小卡对账（设置弹窗打开/切换 tab 时显示） */
+    /* 账户页小卡对账（设置弹窗打开/切换 tab 时显示）。
+     * 300ms 轮询兜底 + MutationObserver 即时补：React 重绘把节点冲掉时
+     * 不用等下一次轮询（手机上切 tab 的重绘比 PC 频繁）。 */
     setInterval(function () { try { umfAcctSync(); } catch (e) { /* ignore */ } }, 300);
+    try {
+      var acctPending = false;
+      var acctMo = new MutationObserver(function () {
+        if (acctPending) return;
+        /* 聊天页/别的页面天天在变，别白跑：只有「设置弹窗开着」或「我们的卡还挂着」才处理 */
+        if (!document.getElementById('umf-acct-more') &&
+            !document.querySelector('[aria-label="关闭设置"], [aria-label="Close settings"]')) return;
+        acctPending = true;
+        setTimeout(function () {
+          acctPending = false;
+          try { umfAcctSync(); } catch (e) { /* ignore */ }
+        }, 60);
+      });
+      acctMo.observe(document.body, { childList: true, subtree: true });
+    } catch (e) { /* 老浏览器没有 MutationObserver：轮询照旧 */ }
 
     /* Esc 关统计面板 / 非强制的弹窗 */
     document.addEventListener('keydown', function (e) {
